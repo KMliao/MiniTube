@@ -28,8 +28,8 @@ type DatabaseConfig struct {
 	Password string `mapstructure:"password"`
 	Name string `mapstructure:"name"`
 	Charset string `mapstructure:"charset"`
-	MaxIdleConns uint `mapstructure:"max_idle_conns"`
-	MaxOpenConns uint `mapstructure:"max_open_conns"`
+	MaxIdleConns int `mapstructure:"max_idle_conns"`
+	MaxOpenConns int `mapstructure:"max_open_conns"`
 }
 
 type Config struct {
