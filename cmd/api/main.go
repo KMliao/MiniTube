@@ -51,8 +51,8 @@ func main() {
 	// 第四步：启动HTTP服务, 不直接 r.Run() 启动，而是自己定义httpserver，这样可以设置超时
 	r := router.New()
 	server := &http.Server{
-		// 注意这里的Addr要传入端口，不是ip
-		Addr: cfg.App.Port,
+		// 注意这里的Addr要传入端口，不是ip(阴不阴啊还要自己补个“:”在前面)
+		Addr: ":" + cfg.App.Port,
 		// 把gin插上
 		Handler: r,
 		// 设置超时时间5秒钟
