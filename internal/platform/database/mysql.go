@@ -16,7 +16,7 @@ import (
 func NewMySQL(cfg config.DatabaseConfig) (*gorm.DB, error) {
 	// 拼接DSN
 	DSN := fmt.Sprintf(
-		"%s:%s@tcp(%s:%s)%s?charset=%s&parseTime=True&loc=Local",
+		"%s:%s@tcp(%s:%s)/%s?charset=%s&parseTime=True&loc=Local",
 		cfg.User,
 		cfg.Password,
 		cfg.Host,
