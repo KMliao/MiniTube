@@ -1,0 +1,24 @@
+package router
+
+import (
+	"net/http"
+	"github.com/gin-gonic/gin"
+)
+
+// 路由初始化部分并返回一个*gin.Engine的路由对象，这里没有什么错误要抛出
+
+func New() *gin.Engine {
+	// 使用New()得到一个完全干净的路由对象，自己配置中间件
+	// Default()是 New + Logger + Recovery的组合
+	r := gin.New()
+	// Logger：每个请求打一行访问日志（方法/路径/状态码/耗时）
+	// Recovery：捕获 handler 里的 panic，返回 500，防止单个请求的bug直接杀死整个进程
+	r.Use(gin.Logger(), gin.Recovery())
+
+	// 直接绑定一个/health，负责回答进程是否活着，不检查服务是否正常
+	r.GET("/health", func(ctx *gin.Context) {
+		ctx.JSON(http.StatusOK, gin.H{ "status": "ok" })
+	})
+
+	return r
+}
