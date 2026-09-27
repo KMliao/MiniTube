@@ -1,0 +1,22 @@
+# binaries
+bin/
+*.exe
+*.test
+*.out
+
+# local config / secrets
+configs/config.yaml
+.env
+.env.*
+!.env.example
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# logs
+*.log
