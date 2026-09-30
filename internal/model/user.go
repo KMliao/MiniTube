@@ -13,11 +13,11 @@ import (
 
 // 对应数据库中users表中的一行
 type User struct {
-	ID int64
-	Username string
-	PasswordHash string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID int64 `gorm:"primaryKey;autoIncrement" json:"id"`
+	Username string `gorm:"size:32;not null;uniqueIndex:uk_users_username" json:"username"`
+	PasswordHash string `gorm:"size:72;not null" json:"-"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // User的涉及到的领域错误
