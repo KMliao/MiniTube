@@ -10,7 +10,7 @@ import (
 
 // 请求体结构定义
 type RegisteredRequest struct {
-	Username string `json:"username" binding:"required, alphanum,min=3,max=32"`
+	Username string `json:"username" binding:"required,alphanum,min=3,max=32"`
 	Password string `json:"password" binding:"required,min=8,max=72"`
 }
 
