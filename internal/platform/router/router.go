@@ -1,13 +1,16 @@
 package router
 
 import (
+	"MiniTube/internal/handler"
 	"net/http"
+
 	"github.com/gin-gonic/gin"
 )
 
 // 路由初始化部分并返回一个*gin.Engine的路由对象，这里没有什么错误要抛出
 
-func New() *gin.Engine {
+// 依赖全部通过参数注入,router 只负责插线，不负责构造任何 handler/中间件
+func New(userHandler *handler.UserHandler, auth gin.HandlerFunc) *gin.Engine {
 	// 使用New()得到一个完全干净的路由对象，自己配置中间件
 	// Default()是 New + Logger + Recovery的组合
 	r := gin.New()
@@ -20,5 +23,17 @@ func New() *gin.Engine {
 		ctx.JSON(http.StatusOK, gin.H{ "status": "ok" })
 	})
 
+	// 路由分组，先分版本号
+	v1 := r.Group("/v1")
+	// 在版本号基础上按功能继续分
+	users := v1.Group("/users")
+	// 挂载函数，手动一个一个挂需要的中间件
+	// 加一个{}表示一个代码块，起到一个视觉上的分界作用
+	{
+		users.POST("/register", userHandler.Register)
+		users.POST("/login", userHandler.Login)
+		// 下面是需要鉴权中间件的
+		users.GET("getme", auth,userHandler.GetMe)
+	}
 	return r
 }
