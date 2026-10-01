@@ -26,8 +26,8 @@ func Auth(tm *token.Manager) gin.HandlerFunc {
 			dto.WriteError(ctx, http.StatusUnauthorized, "请求头缺失Authorization或协议不匹配")
 			return
 		}
-		// 调用token服务中的解析方法
-		uid, err := tm.Parse(header)
+		// 调用token服务中的解析方法，别忘了剥掉前缀！
+		uid, err := tm.Parse(strings.TrimPrefix(header, prefix))
 		if err!= nil {
 			dto.WriteError(ctx, http.StatusUnauthorized, "token无效")
 			return
