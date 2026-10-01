@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
-
 	"github.com/gin-gonic/gin"
 )
 
@@ -44,7 +43,7 @@ func (h *UserHandler) respondError(c *gin.Context, err error) {
 		dto.WriteError(c, http.StatusUnauthorized, "用户名/密码错误")
 	// 未知错误，对客户端隐藏细节，但是把具体错误写入日志中
 	default:
-		slog.Error("内部错误", err)
+		slog.Error("内部错误", "error", err)
 		dto.WriteError(c, http.StatusInternalServerError, "内部错误")
 	}
 } 

@@ -57,7 +57,7 @@ func main() {
 	tokenManager, err := token.NewManager(cfg.JWT.Secret, cfg.JWT.TTL)
 	if err != nil {
 		// 如果jwt初始失败，让应用直接炸掉
-		log.Error("jwt配置无效", err)
+		log.Error("jwt配置无效", "error", err)
 		os.Exit(1)
 	}
 	userRepo := repository.NewUserRepository(db)
