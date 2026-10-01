@@ -60,7 +60,7 @@ func (s *UserService) Register(ctx context.Context, username string, password st
 
 // Login登录，校验用户名和密码，若成功则签发token
 // 不区分“用户不存在”和“密码错误”等错误，对外统一model.ErrInvalidCredentials
-// 流程：查人 -> bcrypt比较密码（没查到也要比较，抹平时间差距）
+// 流程：查人 -> bcrypt比较密码（没查到也要比较，抹平时间差距）-> 签发token -> 返回 token + 全部用户信息(脱敏在Handler中做)
 func (s *UserService) Login(ctx context.Context, username string, password string) (string, *model.User, error) {
 	// 准备一个装信息的坑
 	var user *model.User
