@@ -3,9 +3,14 @@ package main
 
 import (
 	"MiniTube/internal/config"
+	"MiniTube/internal/handler"
+	"MiniTube/internal/middleware"
 	"MiniTube/internal/platform/database"
 	"MiniTube/internal/platform/logger"
 	"MiniTube/internal/platform/router"
+	"MiniTube/internal/platform/token"
+	"MiniTube/internal/repository"
+	"MiniTube/internal/service"
 	"context"
 	"errors"
 	"log/slog"
@@ -48,8 +53,21 @@ func main() {
 	// defer确保退出时关闭连接池，但如果是被 os.Exit(1) 强制关掉则不会执行
 	defer sqlDB.Close()
 
+	// 初始化一切需要的服务，自底向上初始化：token -> repository -> service -> handler，别忘了还有中间件也需要初始化
+	tokenManager, err := token.NewManager(cfg.JWT.Secret, cfg.JWT.TTL)
+	if err != nil {
+		// 如果jwt初始失败，让应用直接炸掉
+		log.Error("jwt配置无效", "error", err)
+		os.Exit(1)
+	}
+	userRepo := repository.NewUserRepository(db)
+	userSvc := service.NewUserService(userRepo, tokenManager)
+	userHandler := handler.NewUserHandler(userSvc)
+	authMW := middleware.Auth(tokenManager)
+
 	// 第四步：启动HTTP服务, 不直接 r.Run() 启动，而是自己定义httpserver，这样可以设置超时
-	r := router.New()
+	// 参数中传入路由需要的Handler和中间件
+	r := router.New(userHandler, authMW)
 	server := &http.Server{
 		// 注意这里的Addr要传入端口，不是ip(阴不阴啊还要自己补个“:”在前面)
 		Addr: ":" + cfg.App.Port,

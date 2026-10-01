@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -15,12 +16,14 @@ import (
 
 // 先写子结构体方便看
 
+// 应用相关config结构体定义
 type AppConfig struct {
 	Name string `mapstructure:"name"`
 	Port string `mapstructure:"port"`
 	Env string `mapstructure:"env"`
 }
 
+// 数据库相关config结构体定义
 type DatabaseConfig struct {
 	Host string `mapstructure:"host"`
 	Port string `mapstructure:"port"`
@@ -32,10 +35,20 @@ type DatabaseConfig struct {
 	MaxOpenConns int `mapstructure:"max_open_conns"`
 }
 
+// jwt相关config结构体定义
+type JWTConfig struct {
+	// 密钥，长度需要大于32字节
+	Secret string `mapstructure:"secret"`
+	// 有效期，直接使用go的time.Duration类型
+	TTL time.Duration `mapstructure:"ttl"`
+}
+
+// 总config结构体定义，汇总上面的全部
 type Config struct {
-	// 这里也要写注解，别漏了，对应外层的标签
+	// 这里也要写注解，别漏了，对应1外层的标签
 	App AppConfig `mapstructure:"app"`
 	Database DatabaseConfig `mapstructure:"database"`
+	JWT JWTConfig `mapstructure:"jwt"`
 }
 
 // 对外提供调用viper读取配置的方法，返回配置结构体（指针指针！！） + 错误
@@ -60,6 +73,10 @@ func Load() (*Config, error) {
 	v.SetDefault("database.charset", "utf8mb4")
 	v.SetDefault("database.max_idle_conns", "10")
 	v.SetDefault("database.max_open_conns", "10")
+	// 添加上jwt相关注册，注意，jwt密钥不提供默认值了，如果没有就炸
+	v.SetDefault("jwt.secret", "")
+	v.SetDefault("ttl", "24h")
+
 
 	// 加载环境变量（配置和环境变量谁先谁后无所谓，只要注册了就会被环境变量覆盖）
 	// 固定操作，把配置键里的 "." 替换成 "_"，然后加载环境变量
