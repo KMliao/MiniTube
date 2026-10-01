@@ -44,7 +44,7 @@ func Auth(tm *token.Manager) gin.HandlerFunc {
 
 // 载荷中的拿出userID不用字符串类型存入请求上下文中，而是用一个空结构体当类型，再提供一个读取userID的方法
 // 小写，不对外暴露
-// 这样可以防止防止不同包的 "userID" 互相覆盖
+// 这样可以防止防止不同包的 "userID" 互相覆盖，比如另一个包也使用了“userID”作为Key，那这样就会冲突，在需要使用的包里定义一个不导出的类型就可以防止撞车
 type userIDKey struct{}
 
 // 从请求上下文中取出userID的方法
