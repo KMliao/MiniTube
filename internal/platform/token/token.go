@@ -61,7 +61,7 @@ func (m *Manager) Genarate(userID int64) (string, error) {
 // 传入token字符串，返回载荷中的用户id + 错误
 func (m *Manager) Parse(tokenString string) (int64, error) {
 	// WithValidMethods上白名单，只有签名方法对才接受
-	parser := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodES256.Alg()}))
+	parser := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
 	// 用来存放解析出来的载荷
 	var claims Claims
 	// 第三个参数回调函数是让你自己提供读取密钥的方法，它是一个闭包，在这里就是从Manager结构体中读取密钥即可
