@@ -1,0 +1,118 @@
+package repository
+
+import (
+	"MiniTube/internal/model"
+	"context"
+	"errors"
+	"fmt"
+
+	"gorm.io/gorm"
+)
+
+type VideoRepository struct {
+	db *gorm.DB
+}
+
+func NewVideoRepository(db *gorm.DB) *VideoRepository {
+	return &VideoRepository{db: db}
+}
+
+// 插入一个视频的方法
+func (r *VideoRepository) Create(ctx context.Context, video *model.Video) error {
+	if err := r.db.WithContext(ctx).Create(video).Error; err != nil {
+		return fmt.Errorf("插入视频:%w", err)
+	}
+	return nil
+}
+
+// 按id点查视频的方法
+func (r *VideoRepository) FineByID(ctx context.Context, id int64) (*model.Video, error) {
+	var video model.Video
+	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&video).Error; err != nil {
+		// 翻译成领域错误上抛
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, model.ErrVideoNotFound
+		} else {
+			return nil, fmt.Errorf("按id查找视频:%w", err)
+		}
+	}
+	return &video, nil
+}
+
+// 返回一页视频数据的方法,需要传入 cursor + limit, 返回一个 model.Video 切片
+func (r *VideoRepository) List(ctx context.Context, cursor int64, limit int) ([]model.Video, error) {
+	// 游标分页思路：
+	// 依赖两个东西：cursor + limit
+	// cusor是某一页数据的最后一条记录的id，若第一页则设置为0（id从1开始，0无是意义的值）
+	// limit是一页数据的条数总量
+	// 使用 “按id降序排序” + “id < cursor” 两个组合技可以滤掉所有之前被看过的视频，id >= cursor的记录说明被访问过了
+	// 而新插入的视频id递增且唯一，所以新插入的记录不会影响到之前插入的记录，从而保证了“稳定性”
+	// 使用 Limit(limit + 1) 来多查一条记录，如果能查到多一条，那么就说明这一页后面至少还有一条记录，这就是hasMore的依据
+	// 只要不执行真正的查询，gorm.db上附加的各种条件都不会执行，且没有顺序之分
+  	var videos []model.Video
+	// 先塞上下文和按id降序，以及查询limit+1条记录
+	q := r.db.WithContext(ctx).Order("id DESC").Limit(limit + 1)
+	// 如果不是第一页就筛掉之前看过的记录
+	if cursor != 0 {
+		q.Where("id < ?", cursor)
+	}
+	// 执行查询
+	if err := q.Find(&videos).Error; err != nil {
+		return nil, fmt.Errorf("视频分页:%w", err)
+	}
+	return videos, nil
+}
+
+// 补充一些gorm的基础知识
+// 增查删都必然递一个 model struct 进去（增递要插入的行，查递接收结果的行/切片，删递一个表明身份的空实例），GORM 从它认表
+// 唯独「用 map 更新」例外——map[string]any 里只有列名和值，没有任何 Go 类型信息，GORM 不知道该去哪张表
+// 所以必须补 .Model(&model.Video{}) 来告诉gorm你到底要操作哪张表
+// 如果只传空结构体，那么还需要用Where指定id来指定你要更新的记录，如果传有值的结构体，那么gorm会自动附加这个条件
+
+// 问题来了,为什么用map更新而不是用结构体更新?
+// 因为用结构体更新会默认跳过零值字段，比如一个string你想更新成""是做不到的，但是map就没有这个问题，指定什么更新什么
+
+// 更新视频的方法
+func (r *VideoRepository) Save(ctx context.Context, video *model.Video) error {
+	// 乐观锁（读多写少的情况）
+	// 乐观锁是一个“流程”，精髓在于检查version和更新数据都在一条sql语句中，数据库引擎确保了它的原子性
+	// 我们从RowsAffcted中可以判断更新是否成功
+	// 若是0行受到影响，说明version被其他线程改过了，那么就让客户端重新Get最新的version再重试
+	// "."后面可以换行的，方便看
+	res := r.db.WithContext(ctx).Model(model.Video{}).
+		Where("id = ? & version = ?", video.ID, video.Version).
+		// 定义一个map[string]any显式更新指定的字段
+		Updates(map[string]any{
+			"title": video.Title,
+			"description": video.Description,
+			"status": video.Status,
+			"play_url":    video.PlayURL,
+			"cover_url":   video.CoverURL,
+			// ！关键，更新过后之后乐观锁计数+1
+			"version":     video.Version + 1,
+			})
+	if res.Error != nil {
+		return fmt.Errorf("更新视频:%w", res.Error)		
+	}
+	// 如果没影响到任何一行，说明version不是之前的样子了，翻译成乐观锁冲突上抛
+	if res.RowsAffected == 0 {
+		return model.ErrVersionConflict
+	}
+	// 同步更新一下内存中的副本
+	video.Version++
+	return nil
+}
+
+// 删除一个视频这里也做一个细化，跟上面的乐观锁类似
+// 用RowsAffected来判断到底有没有视频被删掉, 如果影响0行就翻译成视频不存在上抛
+// 这样第二次删的时候客户端会得到404而不是204
+func (r *VideoRepository) Delete(ctx context.Context, id int64) error {
+	res := r.db.WithContext(ctx).Delete(model.Video{}, id)
+	if res.Error != nil {
+		return fmt.Errorf("删除视频:%w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return model.ErrUserNotFound
+	}
+	return nil
+}
