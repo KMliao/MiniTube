@@ -29,3 +29,11 @@ var (
 	ErrNotVideoOwner = errors.New("不是视频持有者")
 	ErrVersionConflict = errors.New("乐观锁视频版本号冲突")
 )
+
+// 显式指定表名的成员函数
+// 为什么？因为gorm依赖这个函数来找到你要操作的表
+// 如果没有它，那么gorm会默认执行结构体名转 snake_case + 复数化的操作去尝试找表
+// 显式指定可以防止表名漂移
+func (Video) TableName() string {
+	return "videos"
+}
