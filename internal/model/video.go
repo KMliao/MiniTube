@@ -28,6 +28,7 @@ var (
 	ErrVideoNotFound = errors.New("未找到视频")
 	ErrNotVideoOwner = errors.New("不是视频持有者")
 	ErrVersionConflict = errors.New("乐观锁视频版本号冲突")
+	ErrVideoCursorInvalid = errors.New("分页游标数值不合法")
 )
 
 // 显式指定表名的成员函数
