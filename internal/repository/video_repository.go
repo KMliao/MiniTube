@@ -79,7 +79,7 @@ func (r *VideoRepository) Save(ctx context.Context, video *model.Video) error {
 	// 若是0行受到影响，说明version被其他线程改过了，那么就让客户端重新Get最新的version再重试
 	// "."后面可以换行的，方便看
 	res := r.db.WithContext(ctx).Model(model.Video{}).
-		Where("id = ? & version = ?", video.ID, video.Version).
+		Where("id = ? AND version = ?", video.ID, video.Version).
 		// 定义一个map[string]any显式更新指定的字段
 		Updates(map[string]any{
 			"title": video.Title,
