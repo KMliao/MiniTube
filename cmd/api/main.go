@@ -7,7 +7,7 @@ import (
 	"MiniTube/internal/middleware"
 	"MiniTube/internal/platform/database"
 	"MiniTube/internal/platform/logger"
-	"MiniTube/internal/platform/router"
+	"MiniTube/internal/router"
 	"MiniTube/internal/platform/token"
 	"MiniTube/internal/repository"
 	"MiniTube/internal/service"
@@ -61,13 +61,16 @@ func main() {
 		os.Exit(1)
 	}
 	userRepo := repository.NewUserRepository(db)
+	videoRepo := repository.NewVideoRepository(db)
 	userSvc := service.NewUserService(userRepo, tokenManager)
+	videoSvc := service.NewVideoService(videoRepo)
 	userHandler := handler.NewUserHandler(userSvc)
+	videoHandler := handler.NewVideoHandler(videoSvc)
 	authMW := middleware.Auth(tokenManager)
 
 	// 第四步：启动HTTP服务, 不直接 r.Run() 启动，而是自己定义httpserver，这样可以设置超时
 	// 参数中传入路由需要的Handler和中间件
-	r := router.New(userHandler, authMW)
+	r := router.New(userHandler, videoHandler, authMW)
 	server := &http.Server{
 		// 注意这里的Addr要传入端口，不是ip(阴不阴啊还要自己补个“:”在前面)
 		Addr: ":" + cfg.App.Port,
