@@ -4,6 +4,9 @@ import (
 	"MiniTube/internal/model"
 	"context"
 	"fmt"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/description"
 )
 
 type VideoService struct {
@@ -31,12 +34,23 @@ var (
 
 // 下面是业务逻辑
 
-// 插入一条视频
-func (s *VideoService) Create(ctx context.Context, video *model.Video) error {
-	if err := s.repo.Create(ctx, video); err != nil {
-		return fmt.Errorf("创建视频:%w", err)
+// 创建一条视频
+// 参数不应该传*model.Video，要创建一个视频，怎么会有*model.Video，应该传入所有需要的信息，然后构造*model.Video入库并返回给上层
+func (s *VideoService) Create(ctx context.Context, userID int64, title, description, coverURL, playURL string) (*model.Video, error) {
+	video := &model.Video{
+		Title: title,
+		Description: description,
+		CoverURL: coverURL,
+		PlayURL: playURL,
+		UserID: userID,
+		// 乐观锁计数从1开始
+		Version: 1,
+		Status: "ready",
 	}
-	return nil
+	if err := s.repo.Create(ctx, video); err != nil {
+		return nil, fmt.Errorf("创建视频:%w", err)
+	}
+	return video, nil
 }
 
 // 按id拿一个视频
