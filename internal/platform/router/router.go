@@ -10,7 +10,7 @@ import (
 // 路由初始化部分并返回一个*gin.Engine的路由对象，这里没有什么错误要抛出
 
 // 依赖全部通过参数注入,router 只负责插线，不负责构造任何 handler/中间件
-func New(userHandler *handler.UserHandler, auth gin.HandlerFunc) *gin.Engine {
+func New(userHandler *handler.UserHandler, videoHandler *handler.VideoHandler, auth gin.HandlerFunc) *gin.Engine {
 	// 使用New()得到一个完全干净的路由对象，自己配置中间件
 	// Default()是 New + Logger + Recovery的组合
 	r := gin.New()
@@ -34,6 +34,27 @@ func New(userHandler *handler.UserHandler, auth gin.HandlerFunc) *gin.Engine {
 		users.POST("/login", userHandler.Login)
 		// 下面是需要鉴权中间件的
 		users.GET("getme", auth,userHandler.GetMe)
+	}
+	videos := v1.Group("/videos")
+	// 视频分为公开读 + 鉴权写
+	// 公开什么都不要
+	// 写中，创建不需要owner权限，改和删需要owner权限，全部的写都要鉴权
+	{
+		// 再分一组owned出来，但是不匹配任何前缀，只挂上鉴权中间件，owner验证由service完成
+		owned := videos.Group("", auth)
+		{
+			// 动作由请求表示，而不是写在URL中
+			// 插入一个视频
+			owned.POST("/", videoHandler.Create)
+			// 更新一个视频，注意，用:id匹配一个路径参数
+			owned.PATCH("/:id", videoHandler.Update)
+			// 删除一个视频
+			owned.DELETE("/:id", videoHandler.Delete)
+		}
+		// 这里就是公开部分，直接挂方法
+		// 单个视频用路径参数，没有路径参数说明请求一页视频
+		videos.GET("/:id", videoHandler.Get)
+		videos.GET("/", videoHandler.List)
 	}
 	return r
 }
