@@ -14,7 +14,6 @@ import (
 // 如果「测试时直接用真的」（纯计算、无 I/O）,则直接用具体类型
 // 这里就是把repository换成接口了，这就彻底和数据库/框架解耦，又可以测试又可以方便地更换底层存储（这就是多态）
 
-
 type UserRepository interface {
 	// service决定有哪些方法需要被使用，如果某个东西具备这些方法，那么它就被视为可以用的repository
 	Create(ctx context.Context, user *model.User) error
@@ -31,13 +30,12 @@ type UserService struct {
 }
 
 func NewUserService(repo UserRepository, tm *token.Manager) *UserService {
-	return &UserService{ repo: repo, tm: tm }
+	return &UserService{repo: repo, tm: tm}
 }
 
 // 下面是业务逻辑部分，但是先准备一个假的哈希密码，防时序对比的时候用
-// 注意全局变量需要用var，不能:=，然后这里忽略了error返回值因为不会失败 
+// 注意全局变量需要用var，不能:=，然后这里忽略了error返回值因为不会失败
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("minitube-timing-equalizer"), bcrypt.DefaultCost)
-
 
 // Register注册用户，哈希密码 → 落库, 冲突时返回 model.ErrUsernameTaken
 // 参数传入用户密码，而不是*model.User，因为此时用户都不存在
@@ -64,7 +62,7 @@ func (s *UserService) Register(ctx context.Context, username string, password st
 func (s *UserService) Login(ctx context.Context, username string, password string) (string, *model.User, error) {
 	// 准备一个装信息的坑
 	var user *model.User
-	// 进行一个查入  
+	// 进行一个查入
 	user, err := s.repo.FindByUsername(ctx, username)
 	if err != nil {
 		// 没找到，做一个假装的bcrypt比较，之前声明的假哈希就在这里用

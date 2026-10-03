@@ -19,14 +19,14 @@ type VideoRepository interface {
 }
 
 func NewVideoService(repo VideoRepository) *VideoService {
-	return &VideoService{repo: repo} 
+	return &VideoService{repo: repo}
 }
 
 // 上面都是User做过的事情了，Video这里多一个业务约束：页大小
 // 如果前端要求的页大小超出限制，就返回最大上限
 var (
 	defaultPageSize = 20
-	maxPageSize = 50
+	maxPageSize     = 50
 )
 
 // 下面是业务逻辑
@@ -35,14 +35,14 @@ var (
 // 参数不应该传*model.Video，要创建一个视频，怎么会有*model.Video，应该传入所有需要的信息，然后构造*model.Video入库并返回给上层
 func (s *VideoService) Create(ctx context.Context, userID int64, title, description, coverURL, playURL string) (*model.Video, error) {
 	video := &model.Video{
-		Title: title,
+		Title:       title,
 		Description: description,
-		CoverURL: coverURL,
-		PlayURL: playURL,
-		UserID: userID,
+		CoverURL:    coverURL,
+		PlayURL:     playURL,
+		UserID:      userID,
 		// 乐观锁计数从1开始
 		Version: 1,
-		Status: "ready",
+		Status:  "ready",
 	}
 	if err := s.repo.Create(ctx, video); err != nil {
 		return nil, fmt.Errorf("创建视频:%w", err)
@@ -51,7 +51,7 @@ func (s *VideoService) Create(ctx context.Context, userID int64, title, descript
 }
 
 // 按id拿一个视频
-func (s *VideoService)Get(ctx context.Context, id int64) (*model.Video, error) {
+func (s *VideoService) Get(ctx context.Context, id int64) (*model.Video, error) {
 	video, err := s.repo.FindByID(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("查找视频失败:%w", err)
@@ -63,11 +63,10 @@ func (s *VideoService)Get(ctx context.Context, id int64) (*model.Video, error) {
 // 但是先定义一个分页的业务形状
 // 为什么不在dto里？因为dto只能handler用，service不应该涉及任何跟http相关的东西，所以只能放这里
 type VideoPage struct {
-	Items []model.Video
+	Items      []model.Video
 	NextCursor int64
-	HasMore bool
+	HasMore    bool
 }
-
 
 func (s *VideoService) List(ctx context.Context, cursor int64, limit int) (*VideoPage, error) {
 	// 额外判断一下游标合不合法, 不合法就翻译上抛
@@ -101,7 +100,7 @@ func (s *VideoService) List(ctx context.Context, cursor int64, limit int) (*Vide
 			page.NextCursor = videos[len(videos)-1].ID
 		}
 		// 不用写else分支，因为NextCursor int64的零值就是我们要的“0”
-	}		
+	}
 	return &page, nil
 }
 

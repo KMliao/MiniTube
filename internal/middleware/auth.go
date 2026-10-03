@@ -14,7 +14,7 @@ import (
 // 资格校验函数，从请求头中拿出Bearer <token>，通过后把 userID 写进请求上下文，再放行
 func Auth(tm *token.Manager) gin.HandlerFunc {
 	// gin中间件的写法,返回一个gin.HandlerFunc(一个闭包,中间件函数本身和它依赖的外部变量)
-	return func(ctx *gin.Context){
+	return func(ctx *gin.Context) {
 		// 从请求头中拿出token
 		header := ctx.GetHeader("Authorization")
 		// 定义token前缀，注意Bearer后面有个空格！
@@ -28,7 +28,7 @@ func Auth(tm *token.Manager) gin.HandlerFunc {
 		}
 		// 调用token服务中的解析方法，别忘了剥掉前缀！
 		uid, err := tm.Parse(strings.TrimPrefix(header, prefix))
-		if err!= nil {
+		if err != nil {
 			dto.WriteError(ctx, http.StatusUnauthorized, "token无效")
 			return
 		}
@@ -38,7 +38,7 @@ func Auth(tm *token.Manager) gin.HandlerFunc {
 		// 使用context库中的WithValue\WithTimeOut表示我要给上下文里加点东西，派生出来一个子context！
 		// 无论哪种都无法原地修改，要赋值回去
 		ctx.Request = ctx.Request.WithContext(context.WithValue(ctx.Request.Context(), userIDKey{}, uid))
-		
+
 	}
 }
 
@@ -48,9 +48,9 @@ func Auth(tm *token.Manager) gin.HandlerFunc {
 type userIDKey struct{}
 
 // 从请求上下文中取出userID的方法
-func UserIDFrom(ctx *gin.Context) (int64, bool){
+func UserIDFrom(ctx *gin.Context) (int64, bool) {
 	// 取出来之后做一个断言，返回int64类型的id以及ok
 	// 如果ok是false，说明这个请求没有经过Auth这个中间件函数，只有这个中间件函数会写入id
 	id, ok := ctx.Request.Context().Value(userIDKey{}).(int64)
 	return id, ok
-}	
+}

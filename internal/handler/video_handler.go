@@ -7,11 +7,11 @@ import (
 	"MiniTube/internal/service"
 	"context"
 	"errors"
+	"github.com/gin-gonic/gin"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
-	"github.com/gin-gonic/gin"
 )
 
 type VideoHandler struct {
@@ -62,7 +62,7 @@ func (h *VideoHandler) Create(c *gin.Context) {
 	var req dto.CreateVideoRequest
 	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
 		dto.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
-		return		
+		return
 	}
 	ctx, cancel := context.WithTimeout(c, videoRequestTimeout)
 	defer cancel()
@@ -100,7 +100,7 @@ func (h *VideoHandler) Get(c *gin.Context) {
 func (h *VideoHandler) List(c *gin.Context) {
 	var cursor int64
 	// 不写也行，零值好像就是“0”
-	cursor = 0 
+	cursor = 0
 	if raw := c.Query("cursor"); raw != "" {
 		// 不要直接赋值给cursor，两个返回值一个被定义了一个没被定义，很麻烦
 		// 临时写个v接受解析结果
@@ -143,7 +143,7 @@ func (h *VideoHandler) Update(c *gin.Context) {
 	userID, ok := middleware.UserIDFrom(c)
 	if !ok {
 		dto.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
-		return 
+		return
 	}
 	videoID, ok := parseID(c)
 	if !ok {
@@ -171,7 +171,7 @@ func (h *VideoHandler) Delete(c *gin.Context) {
 	userID, ok := middleware.UserIDFrom(c)
 	if !ok {
 		dto.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
-		return 
+		return
 	}
 	videoID, ok := parseID(c)
 	if !ok {

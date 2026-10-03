@@ -20,7 +20,7 @@ func New(userHandler *handler.UserHandler, videoHandler *handler.VideoHandler, a
 
 	// 直接绑定一个/health，负责回答进程是否活着，不检查服务是否正常
 	r.GET("/health", func(ctx *gin.Context) {
-		ctx.JSON(http.StatusOK, gin.H{ "status": "ok" })
+		ctx.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
 
 	// 路由分组，先分版本号
@@ -33,7 +33,7 @@ func New(userHandler *handler.UserHandler, videoHandler *handler.VideoHandler, a
 		users.POST("/register", userHandler.Register)
 		users.POST("/login", userHandler.Login)
 		// 下面是需要鉴权中间件的
-		users.GET("getme", auth,userHandler.GetMe)
+		users.GET("getme", auth, userHandler.GetMe)
 	}
 	videos := v1.Group("/videos")
 	// 视频分为公开读 + 鉴权写

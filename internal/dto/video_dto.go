@@ -15,7 +15,7 @@ type CreateVideoRequest struct {
 	// 描述可以没有
 	Description string `json:"description" binding:"max=1024"`
 	// 这两个是占位的
-	PlayURL string `json:"play_url" binding:"max=512"`
+	PlayURL  string `json:"play_url" binding:"max=512"`
 	CoverURL string `json:"cover_url" binding:"max=512"`
 }
 
@@ -23,9 +23,9 @@ type UpdateVideoRequest struct {
 	// 下面这三个字段有可能会被更新，视频本身的URL一般不会更新
 	// 指针类型！！！如果前端没传就是nil，表示这个字段不需要更新，如果用string类型的话无法判断前端是没传还是传了""
 	// gin的新校验注解“omitempty”，表示如果没传的话跳过后续所有校验，在这里就是不管长度了
-	Title *string `json:"title" binding:"omitempty,max=128"`
+	Title       *string `json:"title" binding:"omitempty,max=128"`
 	Description *string `json:"description" binding:"omitempty,max=1024"`
-	CoverURL *string `json:"cover_url" binding:"omitempty,max=512"`
+	CoverURL    *string `json:"cover_url" binding:"omitempty,max=512"`
 }
 
 // 2.Response结构体：video的对外视图 + 游标分页响应(里面持有video对外视图的切片，即返回一页数据)
@@ -35,15 +35,15 @@ type UpdateVideoRequest struct {
 type VideoResponse struct {
 	ID int64 `json:"id"`
 	// 外键，对应User表的ID，表示视频的持有者
-	UserID int64 `json:"user_id"`
-	Title string `json:"title"`
+	UserID      int64  `json:"user_id"`
+	Title       string `json:"title"`
 	Description string `json:"description"`
-	CoverURL string `json:"cover_url"`
-	PlayURL string `json:"play_url"`
+	CoverURL    string `json:"cover_url"`
+	PlayURL     string `json:"play_url"`
 	// 表示视频的处理状态，留待后续上传转码使用
 	Status string `json:"status"`
 	// “乐观锁”的核心，用于感知是否被别的线程修改过
-	Version int64 `json:"version"`
+	Version   int64     `json:"version"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -62,16 +62,16 @@ type VideoListResponse struct {
 // 下面的NewVideoListResponse同理
 func NewVideoResponse(v *model.Video) VideoResponse {
 	return VideoResponse{
-		ID: v.ID,
-		UserID: v.UserID,
-		Title: v.Title,
+		ID:          v.ID,
+		UserID:      v.UserID,
+		Title:       v.Title,
 		Description: v.Description,
-		PlayURL: v.PlayURL,
-		CoverURL: v.CoverURL,
-		Status: v.Status,
-		Version: v.Version,
-		CreatedAt: v.CreatedAt,
-		UpdatedAt: v.UpdatedAt,
+		PlayURL:     v.PlayURL,
+		CoverURL:    v.CoverURL,
+		Status:      v.Status,
+		Version:     v.Version,
+		CreatedAt:   v.CreatedAt,
+		UpdatedAt:   v.UpdatedAt,
 	}
 }
 
@@ -83,8 +83,8 @@ func NewVideoListResponse(items []model.Video, nextCursor int64, hasMore bool) V
 		out = append(out, NewVideoResponse(&v))
 	}
 	return VideoListResponse{
-		Videos: out,
+		Videos:     out,
 		NextCursor: nextCursor,
-		HasMore: hasMore,
+		HasMore:    hasMore,
 	}
 }

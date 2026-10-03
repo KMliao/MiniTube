@@ -20,19 +20,19 @@ import (
 type AppConfig struct {
 	Name string `mapstructure:"name"`
 	Port string `mapstructure:"port"`
-	Env string `mapstructure:"env"`
+	Env  string `mapstructure:"env"`
 }
 
 // 数据库相关config结构体定义
 type DatabaseConfig struct {
-	Host string `mapstructure:"host"`
-	Port string `mapstructure:"port"`
-	User string `mapstructure:"user"`
-	Password string `mapstructure:"password"`
-	Name string `mapstructure:"name"`
-	Charset string `mapstructure:"charset"`
-	MaxIdleConns int `mapstructure:"max_idle_conns"`
-	MaxOpenConns int `mapstructure:"max_open_conns"`
+	Host         string `mapstructure:"host"`
+	Port         string `mapstructure:"port"`
+	User         string `mapstructure:"user"`
+	Password     string `mapstructure:"password"`
+	Name         string `mapstructure:"name"`
+	Charset      string `mapstructure:"charset"`
+	MaxIdleConns int    `mapstructure:"max_idle_conns"`
+	MaxOpenConns int    `mapstructure:"max_open_conns"`
 }
 
 // jwt相关config结构体定义
@@ -46,9 +46,9 @@ type JWTConfig struct {
 // 总config结构体定义，汇总上面的全部
 type Config struct {
 	// 这里也要写注解，别漏了，对应1外层的标签
-	App AppConfig `mapstructure:"app"`
+	App      AppConfig      `mapstructure:"app"`
 	Database DatabaseConfig `mapstructure:"database"`
-	JWT JWTConfig `mapstructure:"jwt"`
+	JWT      JWTConfig      `mapstructure:"jwt"`
 }
 
 // 对外提供调用viper读取配置的方法，返回配置结构体（指针指针！！） + 错误
@@ -76,7 +76,6 @@ func Load() (*Config, error) {
 	// 添加上jwt相关注册，注意，jwt密钥不提供默认值了，如果没有就炸
 	v.SetDefault("jwt.secret", "")
 	v.SetDefault("ttl", "24h")
-
 
 	// 加载环境变量（配置和环境变量谁先谁后无所谓，只要注册了就会被环境变量覆盖）
 	// 固定操作，把配置键里的 "." 替换成 "_"，然后加载环境变量

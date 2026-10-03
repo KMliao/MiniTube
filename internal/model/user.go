@@ -13,17 +13,17 @@ import (
 
 // 对应数据库中users表中的一行
 type User struct {
-	ID int64 `gorm:"primaryKey;autoIncrement" json:"id"`
-	Username string `gorm:"size:32;not null;uniqueIndex:uk_users_username" json:"username"`
-	PasswordHash string `gorm:"size:72;not null" json:"-"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID           int64     `gorm:"primaryKey;autoIncrement" json:"id"`
+	Username     string    `gorm:"size:32;not null;uniqueIndex:uk_users_username" json:"username"`
+	PasswordHash string    `gorm:"size:72;not null" json:"-"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // User的涉及到的领域错误
 var (
-	ErrUsernameTaken = errors.New("用户名已存在")
-	ErrUserNotFound = errors.New("用户不存在")
+	ErrUsernameTaken      = errors.New("用户名已存在")
+	ErrUserNotFound       = errors.New("用户不存在")
 	ErrInvalidCredentials = errors.New("用户名/密码错误")
 )
 
@@ -32,4 +32,3 @@ var (
 func (User) TableName() string {
 	return "users"
 }
-

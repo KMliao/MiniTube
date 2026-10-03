@@ -48,7 +48,7 @@ func (r *VideoRepository) List(ctx context.Context, cursor int64, limit int) ([]
 	// 而新插入的视频id递增且唯一，所以新插入的记录不会影响到之前插入的记录，从而保证了“稳定性”
 	// 使用 Limit(limit + 1) 来多查一条记录，如果能查到多一条，那么就说明这一页后面至少还有一条记录，这就是hasMore的依据
 	// 只要不执行真正的查询，gorm.db上附加的各种条件都不会执行，且没有顺序之分
-  	var videos []model.Video
+	var videos []model.Video
 	// 先塞上下文和按id降序，以及查询limit+1条记录
 	q := r.db.WithContext(ctx).Order("id DESC").Limit(limit + 1)
 	// 如果不是第一页就筛掉之前看过的记录
@@ -82,16 +82,16 @@ func (r *VideoRepository) Save(ctx context.Context, video *model.Video) error {
 		Where("id = ? AND version = ?", video.ID, video.Version).
 		// 定义一个map[string]any显式更新指定的字段
 		Updates(map[string]any{
-			"title": video.Title,
+			"title":       video.Title,
 			"description": video.Description,
-			"status": video.Status,
+			"status":      video.Status,
 			"play_url":    video.PlayURL,
 			"cover_url":   video.CoverURL,
 			// ！关键，更新过后之后乐观锁计数+1
-			"version":     video.Version + 1,
-			})
+			"version": video.Version + 1,
+		})
 	if res.Error != nil {
-		return fmt.Errorf("更新视频:%w", res.Error)		
+		return fmt.Errorf("更新视频:%w", res.Error)
 	}
 	// 如果没影响到任何一行，说明version不是之前的样子了，翻译成乐观锁冲突上抛
 	if res.RowsAffected == 0 {

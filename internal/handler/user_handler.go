@@ -7,10 +7,10 @@ import (
 	"MiniTube/internal/service"
 	"context"
 	"errors"
+	"github.com/gin-gonic/gin"
 	"log/slog"
 	"net/http"
 	"time"
-	"github.com/gin-gonic/gin"
 )
 
 // handler负责调用service提供的业务逻辑以及使用dto中定义的请求/响应体
@@ -34,7 +34,7 @@ const userRequestTimeut = time.Second * 3
 // 为了方便也附加到Handler上
 func (h *UserHandler) respondError(c *gin.Context, err error) {
 	switch {
-	//已知错误，依次翻译成状态码 
+	//已知错误，依次翻译成状态码
 	case errors.Is(err, model.ErrUsernameTaken):
 		dto.WriteError(c, http.StatusConflict, "用户名已被占用")
 	case errors.Is(err, model.ErrUserNotFound):
@@ -46,16 +46,16 @@ func (h *UserHandler) respondError(c *gin.Context, err error) {
 		slog.Error("内部错误", "error", err)
 		dto.WriteError(c, http.StatusInternalServerError, "内部错误")
 	}
-} 
+}
 
-// 注册，流程是 绑定->调service对应服务->返回响应，内部需要用到dto中的请求/响应体/统一错误响应 
+// 注册，流程是 绑定->调service对应服务->返回响应，内部需要用到dto中的请求/响应体/统一错误响应
 func (h *UserHandler) Register(c *gin.Context) {
 	// 声明一个dto中的请求体坑位
 	var req dto.RegisteredRequest
 	// gin调用ShouldBindJSON 一步完成「JSON 反序列化 + binding tag 校验」
 	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
 		// 校验失败走400，同样调用dto中的统一错误响应，message部分手动调用err.Error()拼上去
-		dto.WriteError(c, http.StatusBadRequest, "请求无效:" + err.Error())
+		dto.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
 		return
 	}
 	// 绑定成功，准备一个model.User的坑位存放用户信息，准备调用service的服务
@@ -78,7 +78,7 @@ func (h *UserHandler) Register(c *gin.Context) {
 func (h *UserHandler) Login(c *gin.Context) {
 	var req dto.LoginRequest
 	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
-		dto.WriteError(c, http.StatusBadRequest, "请求无效:" + err.Error())
+		dto.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(c, userRequestTimeut)
@@ -90,10 +90,10 @@ func (h *UserHandler) Login(c *gin.Context) {
 	}
 	// 跟注册不同的地方，额外调用dto中定义的LoginResponse，还要返回签发的token
 	c.JSON(http.StatusOK, dto.LoginResponse{
-		Token: tokenString, 
-		User: dto.NewUserResponse(user),
+		Token: tokenString,
+		User:  dto.NewUserResponse(user),
 	})
-} 
+}
 
 // 返回当前登录用户，鉴权中间件中存下来的id派上用场了，但是不是直接取，而是调用中间件中的统一读取方法来取!
 func (h *UserHandler) GetMe(c *gin.Context) {
@@ -113,4 +113,4 @@ func (h *UserHandler) GetMe(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, dto.NewUserResponse(user))
-} 
+}

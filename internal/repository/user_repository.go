@@ -34,7 +34,7 @@ func (r *UserRepository) Create(ctx context.Context, user *model.User) error {
 		// 准备一个目标错误模板
 		var mysqlErr *mysql.MySQLError
 		// 传入 错误 + 错误模板的指针，若命中了就写入错误模板中
-		if errors.As(err,&mysqlErr) && mysqlErr.Number == 1062 {
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
 			return model.ErrUsernameTaken
 		}
 		// 其他错误，包一层上下文上抛

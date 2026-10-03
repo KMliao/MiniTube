@@ -3,8 +3,8 @@ package token
 import (
 	"errors"
 	"fmt"
-	"time"
 	"github.com/golang-jwt/jwt/v5"
+	"time"
 )
 
 // token服务以一个结构体实例的形式对外提供
@@ -35,7 +35,7 @@ func NewManager(secret string, ttl time.Duration) (*Manager, error) {
 	if ttl <= 0 {
 		return nil, errors.New("jwt过期时间无效")
 	}
-	return &Manager{ secret: []byte(secret), ttl: ttl, }, nil
+	return &Manager{secret: []byte(secret), ttl: ttl}, nil
 }
 
 // 传入用户id生成一个jwt的方法，附加到Manager结构体上
