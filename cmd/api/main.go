@@ -7,7 +7,7 @@ import (
 	"MiniTube/internal/middleware"
 	"MiniTube/internal/platform/database"
 	"MiniTube/internal/platform/logger"
-	"MiniTube/internal/platform/router"
+	"MiniTube/internal/router"
 	"MiniTube/internal/platform/token"
 	"MiniTube/internal/repository"
 	"MiniTube/internal/service"
