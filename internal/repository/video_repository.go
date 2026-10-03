@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
 	"gorm.io/gorm"
 )
 
@@ -26,7 +25,7 @@ func (r *VideoRepository) Create(ctx context.Context, video *model.Video) error 
 }
 
 // 按id点查视频的方法
-func (r *VideoRepository) FineByID(ctx context.Context, id int64) (*model.Video, error) {
+func (r *VideoRepository) FindByID(ctx context.Context, id int64) (*model.Video, error) {
 	var video model.Video
 	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&video).Error; err != nil {
 		// 翻译成领域错误上抛
