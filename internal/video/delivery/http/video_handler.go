@@ -52,6 +52,31 @@ func parseID(c *gin.Context) (int64, bool) {
 	return id, err == nil
 }
 
+// 新增RegisteredRoutes，把原来在路由绑定路径/挂载中间件的逻辑都放在handler中完成，路由只需调用函数，起到一个瘦身的作用
+// 传入 分组对象 + handler对象 + 还有中间件，就像以前的路由中一样定义路径
+func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc) {
+	// 视频分为公开读 + 鉴权写
+	// 公开什么都不要
+	// 写中，创建不需要owner权限，改和删需要owner权限，全部的写都要鉴权
+	{
+		// 再分一组owned出来，但是不匹配任何前缀，只挂上鉴权中间件，owner验证由service完成
+		owned := rg.Group("", auth)
+		{
+			// 动作由请求表示，而不是写在URL中
+			// 插入一个视频
+			owned.POST("/", h.Create)
+			// 更新一个视频，注意，用:id匹配一个路径参数
+			owned.PATCH("/:id", h.Update)
+			// 删除一个视频
+			owned.DELETE("/:id", h.Delete)
+		}
+		// 这里就是公开部分，直接挂方法
+		// 单个视频用路径参数，没有路径参数说明请求一页视频
+		rg.GET("/:id", h.Get)
+		rg.GET("/", h.List)
+	}
+}
+
 // 创建一个视频（需要鉴权）
 func (h *VideoHandler) Create(c *gin.Context) {
 	userID, ok := web.UserIDFrom(c)

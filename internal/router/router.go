@@ -29,34 +29,9 @@ func New(userHandler *userhttp.UserHandler, videoHandler *videohttp.VideoHandler
 	v1 := r.Group("/v1")
 	// 在版本号基础上按功能继续分
 	users := v1.Group("/users")
-	// 挂载函数，手动一个一个挂需要的中间件
-	// 加一个{}表示一个代码块，起到一个视觉上的分界作用
-	{
-		users.POST("/register", userHandler.Register)
-		users.POST("/login", userHandler.Login)
-		// 下面是需要鉴权中间件的
-		users.GET("getme", auth, userHandler.GetMe)
-	}
 	videos := v1.Group("/videos")
-	// 视频分为公开读 + 鉴权写
-	// 公开什么都不要
-	// 写中，创建不需要owner权限，改和删需要owner权限，全部的写都要鉴权
-	{
-		// 再分一组owned出来，但是不匹配任何前缀，只挂上鉴权中间件，owner验证由service完成
-		owned := videos.Group("", auth)
-		{
-			// 动作由请求表示，而不是写在URL中
-			// 插入一个视频
-			owned.POST("/", videoHandler.Create)
-			// 更新一个视频，注意，用:id匹配一个路径参数
-			owned.PATCH("/:id", videoHandler.Update)
-			// 删除一个视频
-			owned.DELETE("/:id", videoHandler.Delete)
-		}
-		// 这里就是公开部分，直接挂方法
-		// 单个视频用路径参数，没有路径参数说明请求一页视频
-		videos.GET("/:id", videoHandler.Get)
-		videos.GET("/", videoHandler.List)
-	}
+	// 调用业务领域中提供的方法挂载函数
+	userhttp.RegisteredRoutes(users, userHandler, auth)
+	videohttp.RegisteredRoutes(videos, videoHandler, auth)
 	return r
 }

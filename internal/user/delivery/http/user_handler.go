@@ -47,6 +47,15 @@ func (h *UserHandler) respondError(c *gin.Context, err error) {
 	}
 }
 
+// 新增RegisteredRoutes，把原来在路由绑定路径/挂载中间件的逻辑都放在handler中完成，路由只需调用函数，起到一个瘦身的作用
+// 传入 分组对象 + handler对象 + 还有中间件，就像以前的路由中一样定义路径
+func RegisteredRoutes(rg *gin.RouterGroup, h *UserHandler, auth gin.HandlerFunc) {
+	rg.POST("/register", h.Register)
+	rg.POST("/login", h.Login)
+	// 下面是需要鉴权中间件的, 路由级中间件手动挂载
+	rg.GET("getme", auth, h.GetMe)
+}
+
 // 注册，流程是 绑定->调service对应服务->返回响应，内部需要用到dto中的请求/响应体/统一错误响应
 func (h *UserHandler) Register(c *gin.Context) {
 	// 声明一个dto中的请求体坑位
