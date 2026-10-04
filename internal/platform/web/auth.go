@@ -1,7 +1,6 @@
-package middleware
+package web
 
 import (
-	"MiniTube/internal/dto"
 	"MiniTube/internal/platform/token"
 	"context"
 	"net/http"
@@ -23,13 +22,13 @@ func Auth(tm *token.Manager) gin.HandlerFunc {
 			// strings.HasPrefix可判断是否包含前缀，挡掉无前缀/非Bearer的方案
 			// 调用统一失败响应包装，内部已经停止中间件调用
 			// 别忘了return，所有错误分支都return，跟停止中间件调用是两回事
-			dto.WriteError(ctx, http.StatusUnauthorized, "请求头缺失Authorization或协议不匹配")
+			WriteError(ctx, http.StatusUnauthorized, "请求头缺失Authorization或协议不匹配")
 			return
 		}
 		// 调用token服务中的解析方法，别忘了剥掉前缀！
 		uid, err := tm.Parse(strings.TrimPrefix(header, prefix))
 		if err != nil {
-			dto.WriteError(ctx, http.StatusUnauthorized, "token无效")
+			WriteError(ctx, http.StatusUnauthorized, "token无效")
 			return
 		}
 		// 校验过了，把用户id挂到“标准请求的上下文”中，不用gin中的Set和Get

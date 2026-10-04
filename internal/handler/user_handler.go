@@ -2,7 +2,7 @@ package handler
 
 import (
 	"MiniTube/internal/dto"
-	"MiniTube/internal/middleware"
+	"MiniTube/internal/platform/web"
 	"MiniTube/internal/model"
 	"MiniTube/internal/service"
 	"context"
@@ -36,15 +36,15 @@ func (h *UserHandler) respondError(c *gin.Context, err error) {
 	switch {
 	//已知错误，依次翻译成状态码
 	case errors.Is(err, model.ErrUsernameTaken):
-		dto.WriteError(c, http.StatusConflict, "用户名已被占用")
+		web.WriteError(c, http.StatusConflict, "用户名已被占用")
 	case errors.Is(err, model.ErrUserNotFound):
-		dto.WriteError(c, http.StatusNotFound, "未找到用户")
+		web.WriteError(c, http.StatusNotFound, "未找到用户")
 	case errors.Is(err, model.ErrInvalidCredentials):
-		dto.WriteError(c, http.StatusUnauthorized, "用户名/密码错误")
+		web.WriteError(c, http.StatusUnauthorized, "用户名/密码错误")
 	// 未知错误，对客户端隐藏细节，但是把具体错误写入日志中
 	default:
 		slog.Error("内部错误", "error", err)
-		dto.WriteError(c, http.StatusInternalServerError, "内部错误")
+		web.WriteError(c, http.StatusInternalServerError, "内部错误")
 	}
 }
 
@@ -55,7 +55,7 @@ func (h *UserHandler) Register(c *gin.Context) {
 	// gin调用ShouldBindJSON 一步完成「JSON 反序列化 + binding tag 校验」
 	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
 		// 校验失败走400，同样调用dto中的统一错误响应，message部分手动调用err.Error()拼上去
-		dto.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
+		web.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
 		return
 	}
 	// 绑定成功，准备一个model.User的坑位存放用户信息，准备调用service的服务
@@ -78,7 +78,7 @@ func (h *UserHandler) Register(c *gin.Context) {
 func (h *UserHandler) Login(c *gin.Context) {
 	var req dto.LoginRequest
 	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
-		dto.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
+		web.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(c, userRequestTimeut)
@@ -98,10 +98,10 @@ func (h *UserHandler) Login(c *gin.Context) {
 // 返回当前登录用户，鉴权中间件中存下来的id派上用场了，但是不是直接取，而是调用中间件中的统一读取方法来取!
 func (h *UserHandler) GetMe(c *gin.Context) {
 	// 从请求中拿出中间件处理中塞进去的id
-	id, ok := middleware.UserIDFrom(c)
+	id, ok := web.UserIDFrom(c)
 	if !ok {
 		// 说明请求没有经过鉴权中间件处理，防止路由里写错了，没有正确挂上鉴权中间件的情况
-		dto.WriteError(c, http.StatusUnauthorized, "需要鉴权后才可操作")
+		web.WriteError(c, http.StatusUnauthorized, "需要鉴权后才可操作")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c, userRequestTimeut)

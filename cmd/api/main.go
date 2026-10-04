@@ -4,7 +4,7 @@ package main
 import (
 	"MiniTube/internal/platform/config"
 	"MiniTube/internal/handler"
-	"MiniTube/internal/middleware"
+	"MiniTube/internal/platform/web"
 	"MiniTube/internal/platform/database"
 	"MiniTube/internal/platform/logger"
 	"MiniTube/internal/platform/token"
@@ -66,7 +66,7 @@ func main() {
 	videoSvc := service.NewVideoService(videoRepo)
 	userHandler := handler.NewUserHandler(userSvc)
 	videoHandler := handler.NewVideoHandler(videoSvc)
-	authMW := middleware.Auth(tokenManager)
+	authMW := web.Auth(tokenManager)
 
 	// 第四步：启动HTTP服务, 不直接 r.Run() 启动，而是自己定义httpserver，这样可以设置超时
 	// 参数中传入路由需要的Handler和中间件

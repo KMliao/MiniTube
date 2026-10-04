@@ -2,7 +2,7 @@ package handler
 
 import (
 	"MiniTube/internal/dto"
-	"MiniTube/internal/middleware"
+	"MiniTube/internal/platform/web"
 	"MiniTube/internal/model"
 	"MiniTube/internal/service"
 	"context"
@@ -25,16 +25,16 @@ func NewVideoHandler(svc *service.VideoService) *VideoHandler {
 func (h *VideoHandler) respondError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, model.ErrVideoNotFound):
-		dto.WriteError(c, http.StatusNotFound, "视频未找到")
+		web.WriteError(c, http.StatusNotFound, "视频未找到")
 	case errors.Is(err, model.ErrNotVideoOwner):
 		// 403：身份没问题（认证通过），但这个资源不归你 —— 与 401 的区分见 M01 第 5 题。
-		dto.WriteError(c, http.StatusForbidden, "不是视频持有者")
+		web.WriteError(c, http.StatusForbidden, "不是视频持有者")
 	case errors.Is(err, model.ErrVersionConflict):
 		// 409 Conflict：乐观锁冲突 —— 客户端该重新 GET 最新版，再决定怎么改。
-		dto.WriteError(c, http.StatusConflict, "视频被其他人修改，请重试")
+		web.WriteError(c, http.StatusConflict, "视频被其他人修改，请重试")
 	default:
 		slog.Error("服务器内部错误", "error", err)
-		dto.WriteError(c, http.StatusInternalServerError, "internal error")
+		web.WriteError(c, http.StatusInternalServerError, "internal error")
 	}
 }
 
@@ -54,14 +54,14 @@ func parseID(c *gin.Context) (int64, bool) {
 
 // 创建一个视频（需要鉴权）
 func (h *VideoHandler) Create(c *gin.Context) {
-	userID, ok := middleware.UserIDFrom(c)
+	userID, ok := web.UserIDFrom(c)
 	if !ok {
-		dto.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
+		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
 		return
 	}
 	var req dto.CreateVideoRequest
 	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
-		dto.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
+		web.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(c, videoRequestTimeout)
@@ -79,7 +79,7 @@ func (h *VideoHandler) Create(c *gin.Context) {
 func (h *VideoHandler) Get(c *gin.Context) {
 	videoID, ok := parseID(c)
 	if !ok {
-		dto.WriteError(c, http.StatusBadRequest, "视频id无效")
+		web.WriteError(c, http.StatusBadRequest, "视频id无效")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c, videoRequestTimeout)
@@ -106,7 +106,7 @@ func (h *VideoHandler) List(c *gin.Context) {
 		// 临时写个v接受解析结果
 		v, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
-			dto.WriteError(c, http.StatusBadRequest, "分页游标无效")
+			web.WriteError(c, http.StatusBadRequest, "分页游标无效")
 			return
 		}
 		cursor = v
@@ -119,7 +119,7 @@ func (h *VideoHandler) List(c *gin.Context) {
 		// ParseInt属于更细致的操作
 		v, err := strconv.Atoi(raw)
 		if err != nil {
-			dto.WriteError(c, http.StatusBadRequest, "页大小无效")
+			web.WriteError(c, http.StatusBadRequest, "页大小无效")
 			return
 		}
 		limit = v
@@ -140,19 +140,19 @@ func (h *VideoHandler) List(c *gin.Context) {
 // 视频id以路径参数提供，用户id以中间件中的统一读取函数提供
 // service内部负责校验owner
 func (h *VideoHandler) Update(c *gin.Context) {
-	userID, ok := middleware.UserIDFrom(c)
+	userID, ok := web.UserIDFrom(c)
 	if !ok {
-		dto.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
+		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
 		return
 	}
 	videoID, ok := parseID(c)
 	if !ok {
-		dto.WriteError(c, http.StatusBadRequest, "视频id无效")
+		web.WriteError(c, http.StatusBadRequest, "视频id无效")
 		return
 	}
 	var req dto.UpdateVideoRequest
 	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
-		dto.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
+		web.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(c, videoRequestTimeout)
@@ -168,14 +168,14 @@ func (h *VideoHandler) Update(c *gin.Context) {
 // 删除跟更新很像（需要鉴权 + 验owner）
 // 但是响应不需要响应体，只要一个code
 func (h *VideoHandler) Delete(c *gin.Context) {
-	userID, ok := middleware.UserIDFrom(c)
+	userID, ok := web.UserIDFrom(c)
 	if !ok {
-		dto.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
+		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
 		return
 	}
 	videoID, ok := parseID(c)
 	if !ok {
-		dto.WriteError(c, http.StatusBadRequest, "视频id无效")
+		web.WriteError(c, http.StatusBadRequest, "视频id无效")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c, videoRequestTimeout)
