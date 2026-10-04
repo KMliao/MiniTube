@@ -111,7 +111,7 @@ func (r *VideoRepository) Delete(ctx context.Context, id int64) error {
 		return fmt.Errorf("删除视频:%w", res.Error)
 	}
 	if res.RowsAffected == 0 {
-		return model.ErrUserNotFound
+		return model.ErrVideoNotFound
 	}
 	return nil
 }
