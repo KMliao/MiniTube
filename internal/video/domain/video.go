@@ -9,19 +9,19 @@ import (
 // 对应视频表结构的结构体
 type Video struct {
 	// 但凡涉及到id的都用最大的int64
-	ID int64 `gorm:"primaryKey;autoIncrement" json:"id"`
+	ID int64 `gorm:"primaryKey;autoIncrement"`
 	// 外键，owner校验依赖它，gorm显式定义行级索引
-	UserID      int64  `gorm:"not null;index:idx_videos_user_id" json:"user_id"`
-	Title       string `gorm:"not null;size:128" json:"title"`
-	Description string `gorm:"not null;size:1024;default:''" json:"description"`
+	UserID      int64  `gorm:"not null;index:idx_videos_user_id"`
+	Title       string `gorm:"not null;size:128"`
+	Description string `gorm:"not null;size:1024;default:''"`
 	// 视频的处理状态，默认ready，只有服务端有权修改，后续再细化
-	Status string `gorm:"not null;size:16;default:'ready'" json:"status"`
+	Status string `gorm:"not null;size:16;default:'ready'"`
 	// 乐观锁计数器，跟id类似，默认值1，但是不要自动递增！！应该是修改后手动递增
-	Version   int64     `gorm:"not null;default:1" json:"version"`
-	PlayURL   string    `gorm:"size:512;not null;default:''" json:"play_url"`
-	CoverURL  string    `gorm:"size:512;not null;default:''" json:"cover_url"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Version   int64     `gorm:"not null;default:1"`
+	PlayURL   string    `gorm:"size:512;not null;default:''"`
+	CoverURL  string    `gorm:"size:512;not null;default:''"`
+	CreatedAt time.Time 
+	UpdatedAt time.Time 
 }
 
 // 视频的领域错误
