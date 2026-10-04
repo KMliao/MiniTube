@@ -1,7 +1,7 @@
 package database
 
 import (
-	"MiniTube/internal/config"
+	"MiniTube/internal/platform/config"
 	"fmt"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"

@@ -2,7 +2,7 @@
 package main
 
 import (
-	"MiniTube/internal/config"
+	"MiniTube/internal/platform/config"
 	"MiniTube/internal/handler"
 	"MiniTube/internal/middleware"
 	"MiniTube/internal/platform/database"
