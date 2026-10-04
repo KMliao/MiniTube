@@ -1,10 +1,9 @@
-package handler
+package userhttp
 
 import (
-	"MiniTube/internal/dto"
 	"MiniTube/internal/platform/web"
-	"MiniTube/internal/model"
-	"MiniTube/internal/service"
+	"MiniTube/internal/user/domain"
+	"MiniTube/internal/user/application"
 	"context"
 	"errors"
 	"github.com/gin-gonic/gin"
@@ -20,10 +19,10 @@ import (
 // handler的方法和service的方法一样，相当于把其中的业务逻辑解耦到service中
 
 type UserHandler struct {
-	svc *service.UserService
+	svc *application.UserService
 }
 
-func NewUserHandler(svc *service.UserService) *UserHandler {
+func NewUserHandler(svc *application.UserService) *UserHandler {
 	return &UserHandler{svc: svc}
 }
 
@@ -35,11 +34,11 @@ const userRequestTimeut = time.Second * 3
 func (h *UserHandler) respondError(c *gin.Context, err error) {
 	switch {
 	//已知错误，依次翻译成状态码
-	case errors.Is(err, model.ErrUsernameTaken):
+	case errors.Is(err, domain.ErrUsernameTaken):
 		web.WriteError(c, http.StatusConflict, "用户名已被占用")
-	case errors.Is(err, model.ErrUserNotFound):
+	case errors.Is(err, domain.ErrUserNotFound):
 		web.WriteError(c, http.StatusNotFound, "未找到用户")
-	case errors.Is(err, model.ErrInvalidCredentials):
+	case errors.Is(err, domain.ErrInvalidCredentials):
 		web.WriteError(c, http.StatusUnauthorized, "用户名/密码错误")
 	// 未知错误，对客户端隐藏细节，但是把具体错误写入日志中
 	default:
@@ -51,7 +50,7 @@ func (h *UserHandler) respondError(c *gin.Context, err error) {
 // 注册，流程是 绑定->调service对应服务->返回响应，内部需要用到dto中的请求/响应体/统一错误响应
 func (h *UserHandler) Register(c *gin.Context) {
 	// 声明一个dto中的请求体坑位
-	var req dto.RegisteredRequest
+	var req RegisteredRequest
 	// gin调用ShouldBindJSON 一步完成「JSON 反序列化 + binding tag 校验」
 	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
 		// 校验失败走400，同样调用dto中的统一错误响应，message部分手动调用err.Error()拼上去
@@ -59,7 +58,7 @@ func (h *UserHandler) Register(c *gin.Context) {
 		return
 	}
 	// 绑定成功，准备一个model.User的坑位存放用户信息，准备调用service的服务
-	var user *model.User
+	var user *domain.User
 	// 派生出一个超时上下文往下传
 	ctx, cancel := context.WithTimeout(c, userRequestTimeut)
 	defer cancel()
@@ -71,12 +70,12 @@ func (h *UserHandler) Register(c *gin.Context) {
 		return
 	}
 	// 一切正常，返回响应，状态码使用201 Created，这里返回脱敏视图！！！不能返回model.User！
-	c.JSON(http.StatusCreated, dto.NewUserResponse(user))
+	c.JSON(http.StatusCreated, NewUserResponse(user))
 }
 
 // 登录
 func (h *UserHandler) Login(c *gin.Context) {
-	var req dto.LoginRequest
+	var req LoginRequest
 	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
 		web.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
 		return
@@ -89,9 +88,9 @@ func (h *UserHandler) Login(c *gin.Context) {
 		return
 	}
 	// 跟注册不同的地方，额外调用dto中定义的LoginResponse，还要返回签发的token
-	c.JSON(http.StatusOK, dto.LoginResponse{
+	c.JSON(http.StatusOK, LoginResponse{
 		Token: tokenString,
-		User:  dto.NewUserResponse(user),
+		User:  NewUserResponse(user),
 	})
 }
 
@@ -112,5 +111,5 @@ func (h *UserHandler) GetMe(c *gin.Context) {
 		h.respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, dto.NewUserResponse(user))
+	c.JSON(http.StatusOK, NewUserResponse(user))
 }

@@ -4,12 +4,15 @@ package main
 import (
 	"MiniTube/internal/platform/config"
 	"MiniTube/internal/handler"
+	userhttp "MiniTube/internal/user/delivery/http"
 	"MiniTube/internal/platform/web"
 	"MiniTube/internal/platform/database"
 	"MiniTube/internal/platform/logger"
 	"MiniTube/internal/platform/token"
+	userinfra "MiniTube/internal/user/infrastructure"
 	"MiniTube/internal/repository"
 	"MiniTube/internal/router"
+	userapp "MiniTube/internal/user/application"
 	"MiniTube/internal/service"
 	"context"
 	"errors"
@@ -60,11 +63,11 @@ func main() {
 		log.Error("jwt配置无效", "error", err)
 		os.Exit(1)
 	}
-	userRepo := repository.NewUserRepository(db)
+	userRepo := userinfra.NewUserRepository(db)
 	videoRepo := repository.NewVideoRepository(db)
-	userSvc := service.NewUserService(userRepo, tokenManager)
+	userSvc := userapp.NewUserService(userRepo, tokenManager)
 	videoSvc := service.NewVideoService(videoRepo)
-	userHandler := handler.NewUserHandler(userSvc)
+	userHandler := userhttp.NewUserHandler(userSvc)
 	videoHandler := handler.NewVideoHandler(videoSvc)
 	authMW := web.Auth(tokenManager)
 

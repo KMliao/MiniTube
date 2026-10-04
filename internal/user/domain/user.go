@@ -1,6 +1,7 @@
-package model
+package domain
 
 import (
+	"context"
 	"errors"
 	"time"
 )
@@ -31,4 +32,15 @@ var (
 // 不关心实例的话不用写(u User)/(u *User)
 func (User) TableName() string {
 	return "users"
+}
+
+// 要依赖的东西如果「测试时必须换成假的」（数据库、消息队列、外部 API）则在使用方定义接口！！！
+// 如果「测试时直接用真的」（纯计算、无 I/O）,则直接用具体类型
+// 定义repository接口供application使用，这就彻底和数据库/框架解耦，又可以测试又可以方便地更换底层存储（这就是多态）
+
+type UserRepository interface {
+	// service决定有哪些方法需要被使用，如果某个东西具备这些方法，那么它就被视为可以用的repository
+	Create(ctx context.Context, user *User) error
+	FindByUsername(ctx context.Context, username string) (*User, error)
+	FindByID(ctx context.Context, ID int64) (*User, error)
 }
