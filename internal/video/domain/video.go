@@ -17,11 +17,11 @@ type Video struct {
 	// 视频的处理状态，默认ready，只有服务端有权修改，后续再细化
 	Status string `gorm:"not null;size:16;default:'ready'"`
 	// 乐观锁计数器，跟id类似，默认值1，但是不要自动递增！！应该是修改后手动递增
-	Version   int64     `gorm:"not null;default:1"`
-	PlayURL   string    `gorm:"size:512;not null;default:''"`
-	CoverURL  string    `gorm:"size:512;not null;default:''"`
-	CreatedAt time.Time 
-	UpdatedAt time.Time 
+	Version   int64  `gorm:"not null;default:1"`
+	PlayURL   string `gorm:"size:512;not null;default:''"`
+	CoverURL  string `gorm:"size:512;not null;default:''"`
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // 视频的领域错误

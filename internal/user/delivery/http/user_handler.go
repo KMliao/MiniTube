@@ -2,8 +2,8 @@ package userhttp
 
 import (
 	"MiniTube/internal/platform/web"
-	"MiniTube/internal/user/domain"
 	"MiniTube/internal/user/application"
+	"MiniTube/internal/user/domain"
 	"context"
 	"errors"
 	"github.com/gin-gonic/gin"

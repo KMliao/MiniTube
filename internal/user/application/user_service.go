@@ -1,8 +1,8 @@
 package application
 
 import (
-	"MiniTube/internal/user/domain"
 	"MiniTube/internal/platform/token"
+	"MiniTube/internal/user/domain"
 	"context"
 	"fmt"
 	"golang.org/x/crypto/bcrypt"
