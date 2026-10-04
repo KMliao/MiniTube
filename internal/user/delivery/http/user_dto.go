@@ -1,7 +1,7 @@
-package dto
+package userhttp
 
 import (
-	"MiniTube/internal/model"
+	"MiniTube/internal/user/domain"
 	"time"
 )
 
@@ -27,16 +27,16 @@ type UserResponse struct {
 }
 
 // 再提供一个函数从model.User中挑字段，显式防止敏感信息泄露
-func NewUserResponse(u *model.User) UserResponse {
+func NewUserResponse(u *domain.User) UserResponse {
 	return UserResponse{
-		ID: u.ID,
-		Username: u.Username,
+		ID:        u.ID,
+		Username:  u.Username,
 		CreatedAt: u.CreatedAt,
 	}
 }
 
 // 响应体结构定义
 type LoginResponse struct {
-	Token string `json:"token"`
-	User UserResponse `json:"user"`
+	Token string       `json:"token"`
+	User  UserResponse `json:"user"`
 }

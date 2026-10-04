@@ -1,7 +1,7 @@
 package database
 
 import (
-	"MiniTube/internal/config"
+	"MiniTube/internal/platform/config"
 	"fmt"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
@@ -38,7 +38,7 @@ func NewMySQL(cfg config.DatabaseConfig) (*gorm.DB, error) {
 	}
 	sqlDB.SetMaxIdleConns(cfg.MaxIdleConns)
 	sqlDB.SetMaxOpenConns(cfg.MaxOpenConns)
-	
+
 	// 重点来了，显式Ping一下验证数据库是不是没问题，用底层数据库对象Ping
 	// 如果有问题在连接阶段就暴露出来
 	if err := sqlDB.Ping(); err != nil {

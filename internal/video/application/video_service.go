@@ -1,48 +1,40 @@
-package service
+package application
 
 import (
-	"MiniTube/internal/model"
+	"MiniTube/internal/video/domain"
 	"context"
 	"fmt"
 )
 
 type VideoService struct {
-	repo VideoRepository
+	repo domain.VideoRepository
 }
 
-type VideoRepository interface {
-	Create(ctx context.Context, video *model.Video) error
-	FindByID(ctx context.Context, id int64) (*model.Video, error)
-	List(ctx context.Context, cursor int64, limit int) ([]model.Video, error)
-	Save(ctx context.Context, video *model.Video) error
-	Delete(ctx context.Context, id int64) error
-}
-
-func NewVideoService(repo VideoRepository) *VideoService {
-	return &VideoService{repo: repo} 
+func NewVideoService(repo domain.VideoRepository) *VideoService {
+	return &VideoService{repo: repo}
 }
 
 // 上面都是User做过的事情了，Video这里多一个业务约束：页大小
 // 如果前端要求的页大小超出限制，就返回最大上限
 var (
 	defaultPageSize = 20
-	maxPageSize = 50
+	maxPageSize     = 50
 )
 
 // 下面是业务逻辑
 
 // 创建一条视频
 // 参数不应该传*model.Video，要创建一个视频，怎么会有*model.Video，应该传入所有需要的信息，然后构造*model.Video入库并返回给上层
-func (s *VideoService) Create(ctx context.Context, userID int64, title, description, coverURL, playURL string) (*model.Video, error) {
-	video := &model.Video{
-		Title: title,
+func (s *VideoService) Create(ctx context.Context, userID int64, title, description, coverURL, playURL string) (*domain.Video, error) {
+	video := &domain.Video{
+		Title:       title,
 		Description: description,
-		CoverURL: coverURL,
-		PlayURL: playURL,
-		UserID: userID,
+		CoverURL:    coverURL,
+		PlayURL:     playURL,
+		UserID:      userID,
 		// 乐观锁计数从1开始
 		Version: 1,
-		Status: "ready",
+		Status:  "ready",
 	}
 	if err := s.repo.Create(ctx, video); err != nil {
 		return nil, fmt.Errorf("创建视频:%w", err)
@@ -51,7 +43,7 @@ func (s *VideoService) Create(ctx context.Context, userID int64, title, descript
 }
 
 // 按id拿一个视频
-func (s *VideoService)Get(ctx context.Context, id int64) (*model.Video, error) {
+func (s *VideoService) Get(ctx context.Context, id int64) (*domain.Video, error) {
 	video, err := s.repo.FindByID(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("查找视频失败:%w", err)
@@ -63,17 +55,16 @@ func (s *VideoService)Get(ctx context.Context, id int64) (*model.Video, error) {
 // 但是先定义一个分页的业务形状
 // 为什么不在dto里？因为dto只能handler用，service不应该涉及任何跟http相关的东西，所以只能放这里
 type VideoPage struct {
-	Items []model.Video
+	Items      []domain.Video
 	NextCursor int64
-	HasMore bool
+	HasMore    bool
 }
-
 
 func (s *VideoService) List(ctx context.Context, cursor int64, limit int) (*VideoPage, error) {
 	// 额外判断一下游标合不合法, 不合法就翻译上抛
 	// 其实翻译错误这个应该放在repo中，但这个是前端传入造成的错误，并非数据库类型的错误，所以还是放在这里吧
 	if cursor < 0 {
-		return nil, model.ErrVideoCursorInvalid
+		return nil, domain.ErrVideoCursorInvalid
 	}
 	// 如果前端没传limit或者传了一个非法limit，就换成default或者max
 	if limit <= 0 {
@@ -101,14 +92,14 @@ func (s *VideoService) List(ctx context.Context, cursor int64, limit int) (*Vide
 			page.NextCursor = videos[len(videos)-1].ID
 		}
 		// 不用写else分支，因为NextCursor int64的零值就是我们要的“0”
-	}		
+	}
 	return &page, nil
 }
 
 // 更新视频
 // 流程：查出来 + 验owner权限 + 改 + 落库
 // 注意，需要修改的字段以指针类型传入(判断是不是nil来区分是没传还是传了个零值)，额外传入视频id和用户id用来定位视频和验证权限
-func (s *VideoService) Update(ctx context.Context, userID, videoID int64, title, description, coverURL *string) (*model.Video, error) {
+func (s *VideoService) Update(ctx context.Context, userID, videoID int64, title, description, coverURL *string) (*domain.Video, error) {
 	// 先查出来
 	video, err := s.repo.FindByID(ctx, videoID)
 	if err != nil {
@@ -116,7 +107,7 @@ func (s *VideoService) Update(ctx context.Context, userID, videoID int64, title,
 	}
 	// 验证是不是视频持有者, 不匹配就翻译上抛
 	if userID != video.UserID {
-		return nil, model.ErrNotVideoOwner
+		return nil, domain.ErrNotVideoOwner
 	}
 	// 改动所有非nil的字段
 	if title != nil {
@@ -144,7 +135,7 @@ func (s *VideoService) Delete(ctx context.Context, videoID, userID int64) error 
 		return fmt.Errorf("删除前查找视频:%w", err)
 	}
 	if userID != video.UserID {
-		return model.ErrNotVideoOwner
+		return domain.ErrNotVideoOwner
 	}
 	if err := s.repo.Delete(ctx, videoID); err != nil {
 		return fmt.Errorf("删除视频失败:%w", err)

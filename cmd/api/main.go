@@ -2,15 +2,18 @@
 package main
 
 import (
-	"MiniTube/internal/config"
-	"MiniTube/internal/handler"
-	"MiniTube/internal/middleware"
+	"MiniTube/internal/platform/config"
 	"MiniTube/internal/platform/database"
 	"MiniTube/internal/platform/logger"
-	"MiniTube/internal/router"
 	"MiniTube/internal/platform/token"
-	"MiniTube/internal/repository"
-	"MiniTube/internal/service"
+	"MiniTube/internal/platform/web"
+	"MiniTube/internal/router"
+	userapp "MiniTube/internal/user/application"
+	userhttp "MiniTube/internal/user/delivery/http"
+	userinfra "MiniTube/internal/user/infrastructure"
+	videoapp "MiniTube/internal/video/application"
+	videohttp "MiniTube/internal/video/delivery/http"
+	videoinfra "MiniTube/internal/video/infrastructure"
 	"context"
 	"errors"
 	"log/slog"
@@ -60,13 +63,13 @@ func main() {
 		log.Error("jwt配置无效", "error", err)
 		os.Exit(1)
 	}
-	userRepo := repository.NewUserRepository(db)
-	videoRepo := repository.NewVideoRepository(db)
-	userSvc := service.NewUserService(userRepo, tokenManager)
-	videoSvc := service.NewVideoService(videoRepo)
-	userHandler := handler.NewUserHandler(userSvc)
-	videoHandler := handler.NewVideoHandler(videoSvc)
-	authMW := middleware.Auth(tokenManager)
+	userRepo := userinfra.NewUserRepository(db)
+	videoRepo := videoinfra.NewVideoRepository(db)
+	userSvc := userapp.NewUserService(userRepo, tokenManager)
+	videoSvc := videoapp.NewVideoService(videoRepo)
+	userHandler := userhttp.NewUserHandler(userSvc)
+	videoHandler := videohttp.NewVideoHandler(videoSvc)
+	authMW := web.Auth(tokenManager)
 
 	// 第四步：启动HTTP服务, 不直接 r.Run() 启动，而是自己定义httpserver，这样可以设置超时
 	// 参数中传入路由需要的Handler和中间件
@@ -102,7 +105,7 @@ func main() {
 
 	// 第六步：收到退出信号，执行优雅退出
 	// 定义一个10s超时的上下文，注意需要自己defer中手动取消它，释放定时器等资源
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second * 10)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second*10)
 	defer cancel()
 
 	// 调用server.Shutdown()执行关闭流程，把超时上下文传进去表示最多等10s
@@ -110,8 +113,8 @@ func main() {
 		// 说明10s后还有请求没处理完，丢掉它们
 		log.Error("优雅退出失败", "error", err)
 	}
-	
+
 	log.Info("api服务关闭")
-	
+
 	// 执行到这里main函数就返回了，触发所有的defer（关闭上下文，释放连接池等）
 }

@@ -1,16 +1,15 @@
-package handler
+package userhttp
 
 import (
-	"MiniTube/internal/dto"
-	"MiniTube/internal/middleware"
-	"MiniTube/internal/model"
-	"MiniTube/internal/service"
+	"MiniTube/internal/platform/web"
+	"MiniTube/internal/user/application"
+	"MiniTube/internal/user/domain"
 	"context"
 	"errors"
+	"github.com/gin-gonic/gin"
 	"log/slog"
 	"net/http"
 	"time"
-	"github.com/gin-gonic/gin"
 )
 
 // handler负责调用service提供的业务逻辑以及使用dto中定义的请求/响应体
@@ -20,10 +19,10 @@ import (
 // handler的方法和service的方法一样，相当于把其中的业务逻辑解耦到service中
 
 type UserHandler struct {
-	svc *service.UserService
+	svc *application.UserService
 }
 
-func NewUserHandler(svc *service.UserService) *UserHandler {
+func NewUserHandler(svc *application.UserService) *UserHandler {
 	return &UserHandler{svc: svc}
 }
 
@@ -34,32 +33,41 @@ const userRequestTimeut = time.Second * 3
 // 为了方便也附加到Handler上
 func (h *UserHandler) respondError(c *gin.Context, err error) {
 	switch {
-	//已知错误，依次翻译成状态码 
-	case errors.Is(err, model.ErrUsernameTaken):
-		dto.WriteError(c, http.StatusConflict, "用户名已被占用")
-	case errors.Is(err, model.ErrUserNotFound):
-		dto.WriteError(c, http.StatusNotFound, "未找到用户")
-	case errors.Is(err, model.ErrInvalidCredentials):
-		dto.WriteError(c, http.StatusUnauthorized, "用户名/密码错误")
+	//已知错误，依次翻译成状态码
+	case errors.Is(err, domain.ErrUsernameTaken):
+		web.WriteError(c, http.StatusConflict, "用户名已被占用")
+	case errors.Is(err, domain.ErrUserNotFound):
+		web.WriteError(c, http.StatusNotFound, "未找到用户")
+	case errors.Is(err, domain.ErrInvalidCredentials):
+		web.WriteError(c, http.StatusUnauthorized, "用户名/密码错误")
 	// 未知错误，对客户端隐藏细节，但是把具体错误写入日志中
 	default:
 		slog.Error("内部错误", "error", err)
-		dto.WriteError(c, http.StatusInternalServerError, "内部错误")
+		web.WriteError(c, http.StatusInternalServerError, "内部错误")
 	}
-} 
+}
 
-// 注册，流程是 绑定->调service对应服务->返回响应，内部需要用到dto中的请求/响应体/统一错误响应 
+// 新增RegisteredRoutes，把原来在路由绑定路径/挂载中间件的逻辑都放在handler中完成，路由只需调用函数，起到一个瘦身的作用
+// 传入 分组对象 + handler对象 + 还有中间件，就像以前的路由中一样定义路径
+func RegisteredRoutes(rg *gin.RouterGroup, h *UserHandler, auth gin.HandlerFunc) {
+	rg.POST("/register", h.Register)
+	rg.POST("/login", h.Login)
+	// 下面是需要鉴权中间件的, 路由级中间件手动挂载
+	rg.GET("getme", auth, h.GetMe)
+}
+
+// 注册，流程是 绑定->调service对应服务->返回响应，内部需要用到dto中的请求/响应体/统一错误响应
 func (h *UserHandler) Register(c *gin.Context) {
 	// 声明一个dto中的请求体坑位
-	var req dto.RegisteredRequest
+	var req RegisteredRequest
 	// gin调用ShouldBindJSON 一步完成「JSON 反序列化 + binding tag 校验」
 	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
 		// 校验失败走400，同样调用dto中的统一错误响应，message部分手动调用err.Error()拼上去
-		dto.WriteError(c, http.StatusBadRequest, "请求无效:" + err.Error())
+		web.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
 		return
 	}
 	// 绑定成功，准备一个model.User的坑位存放用户信息，准备调用service的服务
-	var user *model.User
+	var user *domain.User
 	// 派生出一个超时上下文往下传
 	ctx, cancel := context.WithTimeout(c, userRequestTimeut)
 	defer cancel()
@@ -71,14 +79,14 @@ func (h *UserHandler) Register(c *gin.Context) {
 		return
 	}
 	// 一切正常，返回响应，状态码使用201 Created，这里返回脱敏视图！！！不能返回model.User！
-	c.JSON(http.StatusCreated, dto.NewUserResponse(user))
+	c.JSON(http.StatusCreated, NewUserResponse(user))
 }
 
 // 登录
 func (h *UserHandler) Login(c *gin.Context) {
-	var req dto.LoginRequest
+	var req LoginRequest
 	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
-		dto.WriteError(c, http.StatusBadRequest, "请求无效:" + err.Error())
+		web.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(c, userRequestTimeut)
@@ -89,19 +97,19 @@ func (h *UserHandler) Login(c *gin.Context) {
 		return
 	}
 	// 跟注册不同的地方，额外调用dto中定义的LoginResponse，还要返回签发的token
-	c.JSON(http.StatusOK, dto.LoginResponse{
-		Token: tokenString, 
-		User: dto.NewUserResponse(user),
+	c.JSON(http.StatusOK, LoginResponse{
+		Token: tokenString,
+		User:  NewUserResponse(user),
 	})
-} 
+}
 
 // 返回当前登录用户，鉴权中间件中存下来的id派上用场了，但是不是直接取，而是调用中间件中的统一读取方法来取!
 func (h *UserHandler) GetMe(c *gin.Context) {
 	// 从请求中拿出中间件处理中塞进去的id
-	id, ok := middleware.UserIDFrom(c)
+	id, ok := web.UserIDFrom(c)
 	if !ok {
 		// 说明请求没有经过鉴权中间件处理，防止路由里写错了，没有正确挂上鉴权中间件的情况
-		dto.WriteError(c, http.StatusUnauthorized, "需要鉴权后才可操作")
+		web.WriteError(c, http.StatusUnauthorized, "需要鉴权后才可操作")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c, userRequestTimeut)
@@ -112,5 +120,5 @@ func (h *UserHandler) GetMe(c *gin.Context) {
 		h.respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, dto.NewUserResponse(user))
-} 
+	c.JSON(http.StatusOK, NewUserResponse(user))
+}
