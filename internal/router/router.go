@@ -3,7 +3,7 @@ package router
 import (
 	// 格式：别名 + 导入路径（只能是路径！不能把包名也写进来！！如果没写别名，那就是路径中自己声明的包名，这里写出来是为了方便看）
 	userhttp "MiniTube/internal/user/delivery/http"
-	"MiniTube/internal/handler"
+	videohttp "MiniTube/internal/video/delivery/http"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -12,7 +12,7 @@ import (
 // 路由初始化部分并返回一个*gin.Engine的路由对象，这里没有什么错误要抛出
 
 // 依赖全部通过参数注入,router 只负责插线，不负责构造任何 handler/中间件
-func New(userHandler *userhttp.UserHandler, videoHandler *handler.VideoHandler, auth gin.HandlerFunc) *gin.Engine {
+func New(userHandler *userhttp.UserHandler, videoHandler *videohttp.VideoHandler, auth gin.HandlerFunc) *gin.Engine {
 	// 使用New()得到一个完全干净的路由对象，自己配置中间件
 	// Default()是 New + Logger + Recovery的组合
 	r := gin.New()

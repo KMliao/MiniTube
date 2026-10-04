@@ -1,6 +1,7 @@
-package model
+package domain
 
 import (
+	"context"
 	"errors"
 	"time"
 )
@@ -37,4 +38,12 @@ var (
 // 显式指定可以防止表名漂移
 func (Video) TableName() string {
 	return "videos"
+}
+
+type VideoRepository interface {
+	Create(ctx context.Context, video *Video) error
+	FindByID(ctx context.Context, id int64) (*Video, error)
+	List(ctx context.Context, cursor int64, limit int) ([]Video, error)
+	Save(ctx context.Context, video *Video) error
+	Delete(ctx context.Context, id int64) error
 }

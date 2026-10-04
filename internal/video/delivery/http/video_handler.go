@@ -1,35 +1,35 @@
-package handler
+package videohttp
 
 import (
-	"MiniTube/internal/dto"
 	"MiniTube/internal/platform/web"
-	"MiniTube/internal/model"
-	"MiniTube/internal/service"
+	"MiniTube/internal/video/application"
+	"MiniTube/internal/video/domain"
 	"context"
 	"errors"
-	"github.com/gin-gonic/gin"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 type VideoHandler struct {
-	svc *service.VideoService
+	svc *application.VideoService
 }
 
-func NewVideoHandler(svc *service.VideoService) *VideoHandler {
+func NewVideoHandler(svc *application.VideoService) *VideoHandler {
 	return &VideoHandler{svc: svc}
 }
 
 func (h *VideoHandler) respondError(c *gin.Context, err error) {
 	switch {
-	case errors.Is(err, model.ErrVideoNotFound):
+	case errors.Is(err, domain.ErrVideoNotFound):
 		web.WriteError(c, http.StatusNotFound, "视频未找到")
-	case errors.Is(err, model.ErrNotVideoOwner):
+	case errors.Is(err, domain.ErrNotVideoOwner):
 		// 403：身份没问题（认证通过），但这个资源不归你 —— 与 401 的区分见 M01 第 5 题。
 		web.WriteError(c, http.StatusForbidden, "不是视频持有者")
-	case errors.Is(err, model.ErrVersionConflict):
+	case errors.Is(err, domain.ErrVersionConflict):
 		// 409 Conflict：乐观锁冲突 —— 客户端该重新 GET 最新版，再决定怎么改。
 		web.WriteError(c, http.StatusConflict, "视频被其他人修改，请重试")
 	default:
@@ -59,7 +59,7 @@ func (h *VideoHandler) Create(c *gin.Context) {
 		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
 		return
 	}
-	var req dto.CreateVideoRequest
+	var req CreateVideoRequest
 	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
 		web.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
 		return
@@ -71,7 +71,7 @@ func (h *VideoHandler) Create(c *gin.Context) {
 		h.respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, dto.NewVideoResponse(video))
+	c.JSON(http.StatusCreated, NewVideoResponse(video))
 }
 
 // 用id查找一个视频，id以路径参数提供，调用这个定义好的解析方法从URL中拿出来
@@ -89,7 +89,7 @@ func (h *VideoHandler) Get(c *gin.Context) {
 		h.respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, dto.NewVideoResponse(video))
+	c.JSON(http.StatusOK, NewVideoResponse(video))
 }
 
 // 新知识点
@@ -133,7 +133,7 @@ func (h *VideoHandler) List(c *gin.Context) {
 		return
 	}
 	// 调用dto.NewVideoListResponse，把分页业务结构体中的值传入进去，得到真正的一页数据（视频集合 + cursor + hasmore）
-	c.JSON(http.StatusOK, dto.NewVideoListResponse(page.Items, page.NextCursor, page.HasMore))
+	c.JSON(http.StatusOK, NewVideoListResponse(page.Items, page.NextCursor, page.HasMore))
 }
 
 // 更新指定视频（需要鉴权 + 验owner）
@@ -150,7 +150,7 @@ func (h *VideoHandler) Update(c *gin.Context) {
 		web.WriteError(c, http.StatusBadRequest, "视频id无效")
 		return
 	}
-	var req dto.UpdateVideoRequest
+	var req UpdateVideoRequest
 	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
 		web.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
 		return
@@ -162,7 +162,7 @@ func (h *VideoHandler) Update(c *gin.Context) {
 		h.respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, dto.NewVideoResponse(video))
+	c.JSON(http.StatusOK, NewVideoResponse(video))
 }
 
 // 删除跟更新很像（需要鉴权 + 验owner）

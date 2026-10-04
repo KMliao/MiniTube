@@ -1,7 +1,7 @@
-package dto
+package videohttp
 
 import (
-	"MiniTube/internal/model"
+	"MiniTube/internal/video/domain"
 	"time"
 )
 
@@ -60,7 +60,7 @@ type VideoListResponse struct {
 // 返回一个视频脱敏视图，但是视频其实没什么好脱敏的
 // 返回值选值还是指针，看它是「数据快照」还是「有状态对象」，这里只需要快照就可以，并不需要全局共享一个*VideoResponse
 // 下面的NewVideoListResponse同理
-func NewVideoResponse(v *model.Video) VideoResponse {
+func NewVideoResponse(v *domain.Video) VideoResponse {
 	return VideoResponse{
 		ID:          v.ID,
 		UserID:      v.UserID,
@@ -77,7 +77,7 @@ func NewVideoResponse(v *model.Video) VideoResponse {
 
 // 返回视频游标分页响应，传入视频对象切片，游标，hasmore，在内部依次调用NewVideoResponse脱敏
 // 涉及传入一个切片的不传指针，因为slice只包含表头（底层数组的指针 + len + cap），所以实际上只拷贝了表头，很划算
-func NewVideoListResponse(items []model.Video, nextCursor int64, hasMore bool) VideoListResponse {
+func NewVideoListResponse(items []domain.Video, nextCursor int64, hasMore bool) VideoListResponse {
 	out := make([]VideoResponse, 0, len(items))
 	for _, v := range items {
 		out = append(out, NewVideoResponse(&v))

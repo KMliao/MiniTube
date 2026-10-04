@@ -1,7 +1,7 @@
 package repository
 
 import (
-	"MiniTube/internal/model"
+	"MiniTube/internal/video/domain"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +17,7 @@ func NewVideoRepository(db *gorm.DB) *VideoRepository {
 }
 
 // 插入一个视频的方法
-func (r *VideoRepository) Create(ctx context.Context, video *model.Video) error {
+func (r *VideoRepository) Create(ctx context.Context, video *domain.Video) error {
 	if err := r.db.WithContext(ctx).Create(video).Error; err != nil {
 		return fmt.Errorf("插入视频:%w", err)
 	}
@@ -25,12 +25,12 @@ func (r *VideoRepository) Create(ctx context.Context, video *model.Video) error 
 }
 
 // 按id点查视频的方法
-func (r *VideoRepository) FindByID(ctx context.Context, id int64) (*model.Video, error) {
-	var video model.Video
+func (r *VideoRepository) FindByID(ctx context.Context, id int64) (*domain.Video, error) {
+	var video domain.Video
 	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&video).Error; err != nil {
 		// 翻译成领域错误上抛
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, model.ErrVideoNotFound
+			return nil, domain.ErrVideoNotFound
 		} else {
 			return nil, fmt.Errorf("按id查找视频:%w", err)
 		}
@@ -39,7 +39,7 @@ func (r *VideoRepository) FindByID(ctx context.Context, id int64) (*model.Video,
 }
 
 // 返回一页视频数据的方法,需要传入 cursor + limit, 返回一个 model.Video 切片
-func (r *VideoRepository) List(ctx context.Context, cursor int64, limit int) ([]model.Video, error) {
+func (r *VideoRepository) List(ctx context.Context, cursor int64, limit int) ([]domain.Video, error) {
 	// 游标分页思路：
 	// 依赖两个东西：cursor + limit
 	// cusor是某一页数据的最后一条记录的id，若第一页则设置为0（id从1开始，0无是意义的值）
@@ -48,7 +48,7 @@ func (r *VideoRepository) List(ctx context.Context, cursor int64, limit int) ([]
 	// 而新插入的视频id递增且唯一，所以新插入的记录不会影响到之前插入的记录，从而保证了“稳定性”
 	// 使用 Limit(limit + 1) 来多查一条记录，如果能查到多一条，那么就说明这一页后面至少还有一条记录，这就是hasMore的依据
 	// 只要不执行真正的查询，gorm.db上附加的各种条件都不会执行，且没有顺序之分
-	var videos []model.Video
+	var videos []domain.Video
 	// 先塞上下文和按id降序，以及查询limit+1条记录
 	q := r.db.WithContext(ctx).Order("id DESC").Limit(limit + 1)
 	// 如果不是第一页就筛掉之前看过的记录
@@ -72,13 +72,13 @@ func (r *VideoRepository) List(ctx context.Context, cursor int64, limit int) ([]
 // 因为用结构体更新会默认跳过零值字段，比如一个string你想更新成""是做不到的，但是map就没有这个问题，指定什么更新什么
 
 // 更新视频的方法
-func (r *VideoRepository) Save(ctx context.Context, video *model.Video) error {
+func (r *VideoRepository) Save(ctx context.Context, video *domain.Video) error {
 	// 乐观锁（读多写少的情况）
 	// 乐观锁是一个“流程”，精髓在于检查version和更新数据都在一条sql语句中，数据库引擎确保了它的原子性
 	// 我们从RowsAffcted中可以判断更新是否成功
 	// 若是0行受到影响，说明version被其他线程改过了，那么就让客户端重新Get最新的version再重试
 	// "."后面可以换行的，方便看
-	res := r.db.WithContext(ctx).Model(model.Video{}).
+	res := r.db.WithContext(ctx).Model(domain.Video{}).
 		Where("id = ? AND version = ?", video.ID, video.Version).
 		// 定义一个map[string]any显式更新指定的字段
 		Updates(map[string]any{
@@ -95,7 +95,7 @@ func (r *VideoRepository) Save(ctx context.Context, video *model.Video) error {
 	}
 	// 如果没影响到任何一行，说明version不是之前的样子了，翻译成乐观锁冲突上抛
 	if res.RowsAffected == 0 {
-		return model.ErrVersionConflict
+		return domain.ErrVersionConflict
 	}
 	// 同步更新一下内存中的副本
 	video.Version++
@@ -106,12 +106,12 @@ func (r *VideoRepository) Save(ctx context.Context, video *model.Video) error {
 // 用RowsAffected来判断到底有没有视频被删掉, 如果影响0行就翻译成视频不存在上抛
 // 这样第二次删的时候客户端会得到404而不是204
 func (r *VideoRepository) Delete(ctx context.Context, id int64) error {
-	res := r.db.WithContext(ctx).Delete(model.Video{}, id)
+	res := r.db.WithContext(ctx).Delete(domain.Video{}, id)
 	if res.Error != nil {
 		return fmt.Errorf("删除视频:%w", res.Error)
 	}
 	if res.RowsAffected == 0 {
-		return model.ErrVideoNotFound
+		return domain.ErrVideoNotFound
 	}
 	return nil
 }

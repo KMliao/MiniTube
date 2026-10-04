@@ -3,17 +3,17 @@ package main
 
 import (
 	"MiniTube/internal/platform/config"
-	"MiniTube/internal/handler"
-	userhttp "MiniTube/internal/user/delivery/http"
 	"MiniTube/internal/platform/web"
 	"MiniTube/internal/platform/database"
 	"MiniTube/internal/platform/logger"
 	"MiniTube/internal/platform/token"
-	userinfra "MiniTube/internal/user/infrastructure"
-	"MiniTube/internal/repository"
-	"MiniTube/internal/router"
+	userhttp "MiniTube/internal/user/delivery/http"
+	videohttp "MiniTube/internal/video/delivery/http"
 	userapp "MiniTube/internal/user/application"
-	"MiniTube/internal/service"
+	videoapp "MiniTube/internal/video/application"
+	userinfra "MiniTube/internal/user/infrastructure"
+	videoinfra "MiniTube/internal/video/infrastructure"
+	"MiniTube/internal/router"
 	"context"
 	"errors"
 	"log/slog"
@@ -64,11 +64,11 @@ func main() {
 		os.Exit(1)
 	}
 	userRepo := userinfra.NewUserRepository(db)
-	videoRepo := repository.NewVideoRepository(db)
+	videoRepo := videoinfra.NewVideoRepository(db)
 	userSvc := userapp.NewUserService(userRepo, tokenManager)
-	videoSvc := service.NewVideoService(videoRepo)
+	videoSvc := videoapp.NewVideoService(videoRepo)
 	userHandler := userhttp.NewUserHandler(userSvc)
-	videoHandler := handler.NewVideoHandler(videoSvc)
+	videoHandler := videohttp.NewVideoHandler(videoSvc)
 	authMW := web.Auth(tokenManager)
 
 	// 第四步：启动HTTP服务, 不直接 r.Run() 启动，而是自己定义httpserver，这样可以设置超时
