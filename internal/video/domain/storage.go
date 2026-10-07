@@ -54,11 +54,11 @@ type ObjectStorage interface {
 	// 创建上传任务，传入存储Key，返回一个标识上传任务的ID
 	CreateMultipartUpload(ctx context.Context, objectKey string) (string, error)
 	// 为一个分片签发限时上传URL，需要上传任务ID/存储key/分片号/限时URL过期时间
-	PresignUploadPart(ctx context.Context, uploadID, objectKey string, partNumber int, ttl time.Duration)
+	PresignUploadPart(ctx context.Context, uploadID, objectKey string, partNumber int, ttl time.Duration) (string, error)
 	// 服务端返回对象存储中确认已经完成的分片，是断点续传的重点
 	ListParts(ctx context.Context, uploadID, objectKey string) ([]CompletedPart, error)
 	// 按分片升序组装最终文件（升序由application中的业务部分来保证），全部分片上传完成后调用一次
-	CompleteMultipartUpload(ctx context.Context, uploadID, objectKey string, parts []int) error
+	CompleteMultipartUpload(ctx context.Context, uploadID, objectKey string, parts []CompletedPart) error
 	// 终止上传任务，可用于清理未完成的上传分片
 	AbortMultipartUpload(ctx context.Context, uploadID, objectKey string) error
 	// 返回限时播放URL

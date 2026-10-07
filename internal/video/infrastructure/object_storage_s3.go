@@ -124,7 +124,7 @@ func (s *S3ObjectStorage) ListParts(ctx context.Context, uploadID, objectKey str
 
 // 按分片升序组装最终文件对象并完成上传任务
 // parts由application保证已经是升序的，这里只管组装
-func (s *S3ObjectStorage) CompletedMultipartUpload(ctx context.Context, uploadID, objectKey string, parts []domain.CompletedPart) error {
+func (s *S3ObjectStorage) CompleteMultipartUpload(ctx context.Context, uploadID, objectKey string, parts []domain.CompletedPart) error {
 	// 把parts里的每一个分片做一次显式的类型转换到s3要求的类型上
 	completed := make([]s3types.CompletedPart, 0, len(parts))
 	for _, part := range parts {
