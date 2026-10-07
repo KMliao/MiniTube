@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strconv"
 	"time"
-
 	"github.com/gin-gonic/gin"
 )
 
@@ -91,7 +90,7 @@ func (h *VideoHandler) Create(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c, videoRequestTimeout)
 	defer cancel()
-	video, err := h.svc.Create(ctx, userID, req.Title, req.Description, req.CoverURL, req.PlayURL)
+	video, err := h.svc.CreateUpload(ctx, userID, req.Title, req.Description)
 	if err != nil {
 		h.respondError(c, err)
 		return
@@ -182,7 +181,7 @@ func (h *VideoHandler) Update(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c, videoRequestTimeout)
 	defer cancel()
-	video, err := h.svc.Update(ctx, userID, videoID, req.Title, req.Description, req.CoverURL)
+	video, err := h.svc.Update(ctx, userID, videoID, req.Title, req.Description)
 	if err != nil {
 		h.respondError(c, err)
 		return

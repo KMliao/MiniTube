@@ -85,8 +85,6 @@ func (r *VideoRepository) Save(ctx context.Context, video *domain.Video) error {
 			"title":       video.Title,
 			"description": video.Description,
 			"status":      video.Status,
-			"play_url":    video.PlayURL,
-			"cover_url":   video.CoverURL,
 			// ！关键，更新过后之后乐观锁计数+1
 			"version": video.Version + 1,
 		})

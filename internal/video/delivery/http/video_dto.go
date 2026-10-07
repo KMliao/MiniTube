@@ -14,9 +14,6 @@ type CreateVideoRequest struct {
 	Title string `json:"title" binding:"required,max=128"`
 	// 描述可以没有
 	Description string `json:"description" binding:"max=1024"`
-	// 这两个是占位的
-	PlayURL  string `json:"play_url" binding:"max=512"`
-	CoverURL string `json:"cover_url" binding:"max=512"`
 }
 
 type UpdateVideoRequest struct {
@@ -38,8 +35,6 @@ type VideoResponse struct {
 	UserID      int64  `json:"user_id"`
 	Title       string `json:"title"`
 	Description string `json:"description"`
-	CoverURL    string `json:"cover_url"`
-	PlayURL     string `json:"play_url"`
 	// 表示视频的处理状态，留待后续上传转码使用
 	Status string `json:"status"`
 	// “乐观锁”的核心，用于感知是否被别的线程修改过
@@ -66,8 +61,6 @@ func NewVideoResponse(v *domain.Video) VideoResponse {
 		UserID:      v.UserID,
 		Title:       v.Title,
 		Description: v.Description,
-		PlayURL:     v.PlayURL,
-		CoverURL:    v.CoverURL,
 		Status:      v.Status,
 		Version:     v.Version,
 		CreatedAt:   v.CreatedAt,

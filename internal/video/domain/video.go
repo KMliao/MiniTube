@@ -18,8 +18,10 @@ type Video struct {
 	Status string `gorm:"not null;size:16;default:'ready'"`
 	// 乐观锁计数器，跟id类似，默认值1，但是不要自动递增！！应该是修改后手动递增
 	Version   int64  `gorm:"not null;default:1"`
-	PlayURL   string `gorm:"size:512;not null;default:''"`
-	CoverURL  string `gorm:"size:512;not null;default:''"`
+	// 去除M02中定义的PlayURL和CoverURL（不允许用户上传一个外部视频的引用）
+	// 改为让每个视频绑定一个对象存储的Key和上传任务的id
+	ObjectKey string `gorm:"column:object_key"`
+	StorageUploadID string `gorm:"column:storage_upload_id"`
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
