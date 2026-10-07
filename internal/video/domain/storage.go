@@ -26,7 +26,7 @@ type CompletedPart struct {
 	// 分片序号
 	PartNumber int
 	// ETag 全称是 Entity Tag, 是对象存储返回的对一个分片的精准标识
-	Etag string
+	ETag string
 	// 对象存储确认收到的这个分片的字节数
 	Size int64
 }
