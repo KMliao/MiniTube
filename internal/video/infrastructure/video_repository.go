@@ -1,4 +1,4 @@
-package repository
+package infrastructure
 
 import (
 	"MiniTube/internal/video/domain"
