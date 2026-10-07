@@ -50,7 +50,8 @@ func (r *VideoRepository) List(ctx context.Context, cursor int64, limit int) ([]
 	// 只要不执行真正的查询，gorm.db上附加的各种条件都不会执行，且没有顺序之分
 	var videos []domain.Video
 	// 先塞上下文和按id降序，以及查询limit+1条记录
-	q := r.db.WithContext(ctx).Order("id DESC").Limit(limit + 1)
+	// M04多一个Where条件，只查询状态为uploaded的视频
+	q := r.db.WithContext(ctx).Order("id DESC").Where("status = ?", domain.StatusUploaded).Limit(limit + 1)
 	// 如果不是第一页就筛掉之前看过的记录
 	if cursor != 0 {
 		q.Where("id < ?", cursor)
