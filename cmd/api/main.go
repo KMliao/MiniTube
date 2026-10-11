@@ -4,6 +4,7 @@ package main
 import (
 	"MiniTube/internal/platform/config"
 	"MiniTube/internal/platform/database"
+	"MiniTube/internal/platform/s3"
 	"MiniTube/internal/platform/logger"
 	"MiniTube/internal/platform/token"
 	"MiniTube/internal/platform/web"
@@ -40,7 +41,7 @@ func main() {
 	log := logger.New(cfg.App.Env)
 	slog.SetDefault(log)
 
-	// 第三步：连接数据库，db在这里的用处是进一步获取数据库对象
+	// 第三步：连接数据库和对象存储，db在这里的用处是进一步获取数据库对象
 	// 优雅退出时需要关闭连接池，连接池相关的还是跟数据库对象有关
 	db, err := database.NewMySQL(cfg.Database)
 	if err != nil {
@@ -55,6 +56,16 @@ func main() {
 	}
 	// defer确保退出时关闭连接池，但如果是被 os.Exit(1) 强制关掉则不会执行
 	defer sqlDB.Close()
+	// 初始化对象存储
+	s3Client := s3.NewClient(cfg.Storage)
+	// 确认桶的存在性
+	// 新建一个超时上下文，如果在这里就失败则直接退出
+	storageCtx, cancelStorage := context.WithTimeout(context.Background(), time.Second*5) 
+	if err := s3.EnsureBucket(storageCtx, s3Client, cfg.Storage.Bucket); err != nil {
+		log.Error("确认桶存在失败", "error", err)
+		os.Exit(1)
+	}
+	defer cancelStorage()
 
 	// 初始化一切需要的服务，自底向上初始化：token -> repository -> service -> handler，别忘了还有中间件也需要初始化
 	tokenManager, err := token.NewManager(cfg.JWT.Secret, cfg.JWT.TTL)
@@ -65,8 +76,9 @@ func main() {
 	}
 	userRepo := userinfra.NewUserRepository(db)
 	videoRepo := videoinfra.NewVideoRepository(db)
+	storageRepo := videoinfra.NewS3ObjectStorage(s3Client, cfg.Storage.Bucket)
 	userSvc := userapp.NewUserService(userRepo, tokenManager)
-	videoSvc := videoapp.NewVideoService(videoRepo)
+	videoSvc := videoapp.NewVideoService(videoRepo, storageRepo, cfg.Storage.PresignTTL)
 	userHandler := userhttp.NewUserHandler(userSvc)
 	videoHandler := videohttp.NewVideoHandler(videoSvc)
 	authMW := web.Auth(tokenManager)
