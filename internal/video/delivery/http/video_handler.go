@@ -31,6 +31,17 @@ func (h *VideoHandler) respondError(c *gin.Context, err error) {
 	case errors.Is(err, domain.ErrVersionConflict):
 		// 409 Conflict：乐观锁冲突 —— 客户端该重新 GET 最新版，再决定怎么改。
 		web.WriteError(c, http.StatusConflict, "视频被其他人修改，请重试")
+	case errors.Is(err, domain.ErrInvalidUploadStatus):
+		web.WriteError(c, http.StatusConflict, "上传任务状态无效")
+	case errors.Is(err, domain.ErrUploadNotFound):
+		web.WriteError(c, http.StatusConflict, "上传任务不存在")
+	case errors.Is(err, domain.ErrInvalidUploadParts):
+		web.WriteError(c, http.StatusConflict, "分片号无效或缺失")
+	case errors.Is(err, domain.ErrUploadObjectMissing):
+		web.WriteError(c, http.StatusConflict, "未找到最终视频对象")
+	case errors.Is(err, domain.ErrVideoNotPlayable):
+		// 409 表达“存在但当前生命周期不可播放”，与 404 的资源不存在区分开。
+		web.WriteError(c, http.StatusConflict, "视频不可播放")
 	default:
 		slog.Error("服务器内部错误", "error", err)
 		web.WriteError(c, http.StatusInternalServerError, "internal error")
@@ -62,8 +73,16 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc
 		owned := rg.Group("", auth)
 		{
 			// 动作由请求表示，而不是写在URL中
-			// 插入一个视频
-			owned.POST("/", h.Create)
+			// 插入一个视频并创建上传任务
+			owned.POST("/", h.CreateUpload)
+			// 批量申请视频分片直传URL
+			owned.POST("/:id/parts/urls", h.CreateUploadPartURLs)
+			// 查看已完成的上传分片
+			owned.GET("/:id/parts", h.ListUploadParts)
+			// 申请完成上传任务
+			owned.POST("/:id/complete", h.CompleteUpload)
+			// 申请终止上传任务
+			owned.POST("/:id/upload/abort", h.AbortUpload)
 			// 更新一个视频，注意，用:id匹配一个路径参数
 			owned.PATCH("/:id", h.Update)
 			// 删除一个视频
@@ -73,17 +92,18 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc
 		// 单个视频用路径参数，没有路径参数说明请求一页视频
 		rg.GET("/:id", h.Get)
 		rg.GET("/", h.List)
+		rg.GET("/:id/play", h.Play)
 	}
 }
 
-// 创建一个视频（需要鉴权）
-func (h *VideoHandler) Create(c *gin.Context) {
+// 创建一个视频，并申请一个上传任务（需要鉴权）
+func (h *VideoHandler) CreateUpload(c *gin.Context) {
 	userID, ok := web.UserIDFrom(c)
 	if !ok {
 		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
 		return
 	}
-	var req CreateVideoRequest
+	var req CreateUploadRequest
 	if err := c.ShouldBindBodyWithJSON(&req); err != nil {
 		web.WriteError(c, http.StatusBadRequest, "请求无效:"+err.Error())
 		return
@@ -211,4 +231,130 @@ func (h *VideoHandler) Delete(c *gin.Context) {
 	// 新知识点c.Status
 	// 删除没有body需要返回，204就是成功
 	c.Status(http.StatusNoContent)
+}
+
+// 申请一堆视频分片直传URL
+func (h *VideoHandler) CreateUploadPartURLs(c *gin.Context) {
+	// 取id确保经过了中间件
+	userID, ok := web.UserIDFrom(c)
+	if !ok {
+		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
+		return
+	}
+	// 从路径参数中解析出目标视频ID
+	videoID, ok := parseID(c)
+	if !ok {
+		web.WriteError(c, http.StatusBadRequest, "视频ID无效")
+		return
+	}
+	// 涉及一堆分片的用这个请求体，包括申请URL和申请完成上传任务
+	var req UploadPartsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		// 把err.Error()附上去有详细信息
+		web.WriteError(c, http.StatusBadRequest, "无效请求："+err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second * 3)
+	defer cancel()
+	parts, err := h.svc.CreateUploadPartURLs(ctx, userID, videoID, req.PartNumbers)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, NewUploadPartsResponse(parts))
+}
+
+// 查看所有已经完成的分片，断点续传的入口
+func (h *VideoHandler) ListUploadParts(c *gin.Context) {
+	userID, ok := web.UserIDFrom(c)
+	if !ok {
+		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
+		return
+	}
+	videoID, ok := parseID(c)
+	if !ok {
+		web.WriteError(c, http.StatusBadRequest, "视频ID无效")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
+	defer cancel()
+	completedParts, err := h.svc.ListUploadParts(ctx, userID, videoID)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, NewUploadedPartsResponse(completedParts))
+}
+
+// 客户端申请完成一个上传任务
+func (h *VideoHandler) CompleteUpload(c *gin.Context) {
+	userID, ok := web.UserIDFrom(c)
+	if !ok {
+		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
+		return
+	}
+	videoID, ok := parseID(c)
+	if !ok {
+		web.WriteError(c, http.StatusBadRequest, "视频ID无效")
+		return
+	}
+	// 涉及一堆分片的用这个请求体，包括申请URL和申请完成上传任务
+	var req UploadPartsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		web.WriteError(c, http.StatusBadRequest, "无效请求："+err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
+	defer cancel()
+	// 涉及视频状态的修改，返回最新状态的视频
+	video, err := h.svc.CompleteUpload(ctx, userID, videoID, req.PartNumbers)
+	if err != nil {
+		h.respondError(c, err)
+	}
+	// 返回最新的video视图
+	c.JSON(http.StatusOK, NewVideoResponse(video))
+}
+
+// 申请终止上传任务
+func (h *VideoHandler) AbortUpload(c *gin.Context) {
+	userID, ok := web.UserIDFrom(c)
+	if !ok {
+		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
+		return
+	}
+	videoID, ok := parseID(c)
+	if !ok {
+		web.WriteError(c, http.StatusBadRequest, "视频ID无效")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
+	defer cancel()
+	// 涉及视频状态的修改，返回最新状态的视频
+	video, err := h.svc.AbortUpload(ctx, userID, videoID)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+	// 返回最新的video视图
+	c.JSON(http.StatusOK, NewVideoResponse(video))
+}
+
+// 申请一个临时视频播放URL, 这个不需要登录，谁都可以申请
+func (h *VideoHandler) Play(c *gin.Context) {
+	videoID, ok := parseID(c)
+	if !ok {
+		web.WriteError(c, http.StatusBadRequest, "视频ID无效")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
+	defer cancel()
+	playback, err := h.svc.GetPlayURL(ctx, videoID)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+	// 这样设置可以让临时URL不会被浏览器缓存，因为它是临时的
+	c.Header("Cache-Control", "no-store")
+	// 重定位到临时URL上，前端直接自动跳转
+	http.Redirect(c.Writer, c.Request, playback.URL, http.StatusFound)
 }
