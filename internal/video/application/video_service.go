@@ -283,7 +283,7 @@ func (s *VideoService) CreateUploadPartURLs(ctx context.Context, userID, videoID
 }
 
 // 返回对象存储已确认的分片，断点续传的核心所在
-func (s *VideoService) ListUploadParts(ctx context.Context, userID, videoID int64) ([]domain.CompletedPart , error) {
+func (s *VideoService) ListUploadedParts(ctx context.Context, userID, videoID int64) ([]domain.CompletedPart , error) {
 	// 验证owner权限
 	video, err := s.repo.FindByID(ctx, videoID)
 	if err != nil {

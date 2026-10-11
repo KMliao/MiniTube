@@ -78,7 +78,7 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc
 			// 批量申请视频分片直传URL
 			owned.POST("/:id/parts/urls", h.CreateUploadPartURLs)
 			// 查看已完成的上传分片
-			owned.GET("/:id/parts", h.ListUploadParts)
+			owned.GET("/:id/parts", h.ListUploadedParts)
 			// 申请完成上传任务
 			owned.POST("/:id/complete", h.CompleteUpload)
 			// 申请终止上传任务
@@ -265,7 +265,7 @@ func (h *VideoHandler) CreateUploadPartURLs(c *gin.Context) {
 }
 
 // 查看所有已经完成的分片，断点续传的入口
-func (h *VideoHandler) ListUploadParts(c *gin.Context) {
+func (h *VideoHandler) ListUploadedParts(c *gin.Context) {
 	userID, ok := web.UserIDFrom(c)
 	if !ok {
 		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
@@ -278,7 +278,7 @@ func (h *VideoHandler) ListUploadParts(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
 	defer cancel()
-	completedParts, err := h.svc.ListUploadParts(ctx, userID, videoID)
+	completedParts, err := h.svc.ListUploadedParts(ctx, userID, videoID)
 	if err != nil {
 		h.respondError(c, err)
 		return
