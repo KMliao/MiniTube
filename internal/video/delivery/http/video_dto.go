@@ -1,31 +1,31 @@
 package videohttp
 
 import (
+	"MiniTube/internal/video/application"
 	"MiniTube/internal/video/domain"
 	"time"
 )
 
 // 1.Request结构体：创建视频 + 更新视频
 
-// 四个字段定义一个视频：标题 + 描述 + 封面url + 视频url
-// 目前url由客户端提供，只是占位，后续会改成MinIO存视频的时候生成
-type CreateVideoRequest struct {
+// 两个字段定义一个视频：标题 + 描述，播放链接由对象存储签发
+type CreateUploadRequest struct {
 	// 标题必须有, max长度限制最大128字节
 	Title string `json:"title" binding:"required,max=128"`
 	// 描述可以没有
 	Description string `json:"description" binding:"max=1024"`
-	// 这两个是占位的
-	PlayURL  string `json:"play_url" binding:"max=512"`
-	CoverURL string `json:"cover_url" binding:"max=512"`
+}
+
+// 分片上传请求体，服务于签发临时上传URLs和完成上传任务这两个需要传入一堆分片号的请求
+type UploadPartsRequest struct {
+	PartNumbers []int `json:"part_numbers" binding:"required,min=1,max=100,dive,min=1,max=10000"`
 }
 
 type UpdateVideoRequest struct {
-	// 下面这三个字段有可能会被更新，视频本身的URL一般不会更新
 	// 指针类型！！！如果前端没传就是nil，表示这个字段不需要更新，如果用string类型的话无法判断前端是没传还是传了""
 	// gin的新校验注解“omitempty”，表示如果没传的话跳过后续所有校验，在这里就是不管长度了
 	Title       *string `json:"title" binding:"omitempty,max=128"`
 	Description *string `json:"description" binding:"omitempty,max=1024"`
-	CoverURL    *string `json:"cover_url" binding:"omitempty,max=512"`
 }
 
 // 2.Response结构体：video的对外视图 + 游标分页响应(里面持有video对外视图的切片，即返回一页数据)
@@ -38,8 +38,6 @@ type VideoResponse struct {
 	UserID      int64  `json:"user_id"`
 	Title       string `json:"title"`
 	Description string `json:"description"`
-	CoverURL    string `json:"cover_url"`
-	PlayURL     string `json:"play_url"`
 	// 表示视频的处理状态，留待后续上传转码使用
 	Status string `json:"status"`
 	// “乐观锁”的核心，用于感知是否被别的线程修改过
@@ -57,6 +55,31 @@ type VideoListResponse struct {
 	HasMore bool `json:"has_more"`
 }
 
+// 一个分片的限时直传URL响应
+type UploadPartResponse struct {
+	PartNumber int `json:"part_number"`
+	Method string	`json:"method"`
+	URL string	`json:"url"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// 一堆分片的限时直传URL响应
+type UploadPartsResponse struct {
+	Parts []UploadPartResponse `json:"parts"` 
+}
+
+// 一个对象存储确认存在的分片的响应
+type UploadedPartResponse struct {
+	PartNumber int    `json:"part_number"`
+	ETag       string `json:"etag"`
+	Size       int64  `json:"size"`
+}
+
+// 一堆对象存储确认存在的分片的响应
+type UploadedPartsResponse struct {
+	Parts []UploadedPartResponse `json:"parts"`
+}
+
 // 返回一个视频脱敏视图，但是视频其实没什么好脱敏的
 // 返回值选值还是指针，看它是「数据快照」还是「有状态对象」，这里只需要快照就可以，并不需要全局共享一个*VideoResponse
 // 下面的NewVideoListResponse同理
@@ -66,8 +89,6 @@ func NewVideoResponse(v *domain.Video) VideoResponse {
 		UserID:      v.UserID,
 		Title:       v.Title,
 		Description: v.Description,
-		PlayURL:     v.PlayURL,
-		CoverURL:    v.CoverURL,
 		Status:      v.Status,
 		Version:     v.Version,
 		CreatedAt:   v.CreatedAt,
@@ -87,4 +108,32 @@ func NewVideoListResponse(items []domain.Video, nextCursor int64, hasMore bool) 
 		NextCursor: nextCursor,
 		HasMore:    hasMore,
 	}
+}
+
+// 返回一堆分片的限时直传URL响应，注意传入的是业务层定义的直传URL业务形状
+func NewUploadPartsResponse(parts []application.UploadPartURL) UploadPartsResponse {
+	out := make([]UploadPartResponse, 0, len(parts))
+	for _, part := range parts {
+		out = append(out, UploadPartResponse{
+			PartNumber: part.PartNumber,
+			Method:     "PUT",
+			URL:        part.URL,
+			ExpiresAt:  part.ExpiresAt,
+		})
+	}
+	return UploadPartsResponse{Parts: out}
+}
+
+// 返回一堆分片的对象存储确认响应
+// 注意传入的是domain.CompletedPart，遍历里面的确认分片构造响应
+func NewUploadedPartsResponse(parts []domain.CompletedPart) UploadedPartsResponse {
+	out := make([]UploadedPartResponse, 0, len(parts))
+	for _, part := range parts {
+		out = append(out, UploadedPartResponse{
+			PartNumber: part.PartNumber,
+			ETag: part.ETag,
+			Size: part.Size,
+		})
+	}
+	return UploadedPartsResponse{Parts: out}
 }

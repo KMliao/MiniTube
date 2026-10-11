@@ -43,12 +43,24 @@ type JWTConfig struct {
 	TTL time.Duration `mapstructure:"ttl"`
 }
 
+// 对象存储相关config结构体定义
+type StorageConfig struct {
+	Endpoint  string `mapstructure:"endpoint"`
+	AccessKey string `mapstructure:"access_key"`
+	SecretKey  string        `mapstructure:"secret_key"`
+	Bucket     string        `mapstructure:"bucket"`
+	Region     string        `mapstructure:"region"`
+	UseSSL     bool          `mapstructure:"use_ssl"`
+	PresignTTL time.Duration `mapstructure:"presign_ttl"`
+}
+
 // 总config结构体定义，汇总上面的全部
 type Config struct {
-	// 这里也要写注解，别漏了，对应1外层的标签
+	// 这里也要写注解，别漏了，对应最外层的标签
 	App      AppConfig      `mapstructure:"app"`
 	Database DatabaseConfig `mapstructure:"database"`
 	JWT      JWTConfig      `mapstructure:"jwt"`
+	Storage  StorageConfig  `mapstructure:"storage"`
 }
 
 // 对外提供调用viper读取配置的方法，返回配置结构体（指针指针！！） + 错误
@@ -76,6 +88,14 @@ func Load() (*Config, error) {
 	// 添加上jwt相关注册，注意，jwt密钥不提供默认值了，如果没有就炸
 	v.SetDefault("jwt.secret", "")
 	v.SetDefault("ttl", "24h")
+	// 添加上对象存储相关注册，密钥同样不提供默认值，没有就炸
+	v.SetDefault("storage.endpoint", "http://127.0.0.1:8333")
+	v.SetDefault("storage.access_key", "")
+	v.SetDefault("storage.secret_key", "")
+	v.SetDefault("storage.bucket", "minitube")
+	v.SetDefault("storage.region", "us-east-1")
+	v.SetDefault("storage.use_ssl", false)
+	v.SetDefault("storage.presign_ttl", "15m")
 
 	// 加载环境变量（配置和环境变量谁先谁后无所谓，只要注册了就会被环境变量覆盖）
 	// 固定操作，把配置键里的 "." 替换成 "_"，然后加载环境变量
