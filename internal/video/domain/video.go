@@ -15,7 +15,7 @@ type Video struct {
 	Title       string `gorm:"not null;size:128"`
 	Description string `gorm:"not null;size:1024;default:''"`
 	// 视频的处理状态，默认ready，只有服务端有权修改，后续再细化
-	Status string `gorm:"not null;size:16;default:'ready'"`
+	Status string `gorm:"not null;size:16"`
 	// 乐观锁计数器，跟id类似，默认值1，但是不要自动递增！！应该是修改后手动递增
 	Version   int64  `gorm:"not null;default:1"`
 	// 去除M02中定义的PlayURL和CoverURL（不允许用户上传一个外部视频的引用）

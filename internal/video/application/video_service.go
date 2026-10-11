@@ -64,7 +64,8 @@ func (s *VideoService) CreateUpload(ctx context.Context, userID int64, title, de
 		StorageUploadID: uploadID,
 		// 乐观锁计数从1开始
 		Version: 1,
-		Status:  "ready",
+		// 初始状态为uploading
+		Status: domain.StatusUploading,
 	}
 	if err := s.repo.Create(ctx, video); err != nil {
 		return nil, fmt.Errorf("创建视频:%w", err)
