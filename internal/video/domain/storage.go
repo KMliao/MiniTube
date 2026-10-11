@@ -15,7 +15,7 @@ import (
 // 常量部分
 // 一条的视频的三种状态: 正在上传/上传完成/上传终止，修改视频状态的地方需要引用这里的定义
 const (
-	StatusUploading = "uploaing"
+	StatusUploading = "uploading"
 	StatusUploaded = "uploaded"
 	StatusAborted = "aborted"
 )
