@@ -74,7 +74,7 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc
 		{
 			// 动作由请求表示，而不是写在URL中
 			// 插入一个视频并创建上传任务
-			owned.POST("/", h.CreateUpload)
+			owned.POST("/upload", h.CreateUpload)
 			// 批量申请视频分片直传URL
 			owned.POST("/:id/parts/urls", h.CreateUploadPartURLs)
 			// 查看已完成的上传分片
