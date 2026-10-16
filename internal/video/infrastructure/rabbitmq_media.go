@@ -340,6 +340,9 @@ func (c *RabbitMQMediaConsumer) Run(ctx context.Context) error {
 	for {
 		select {
 		// 第一种情况
+		// ctx.Done() 返回的是一个 channel，平时不会有人往里面发值
+        // context 取消时，这个 channel 会被 close，如果close，尝试从里面取值就会立刻返回零值，这个case就可以被命中
+		// 其他情况下都是被阻塞，就不命中
 		case <-ctx.Done():
 			// 阻塞在这里，等在途任务结束
 			wg.Wait()
