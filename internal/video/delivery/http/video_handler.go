@@ -6,11 +6,11 @@ import (
 	"MiniTube/internal/video/domain"
 	"context"
 	"errors"
+	"github.com/gin-gonic/gin"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
-	"github.com/gin-gonic/gin"
 )
 
 type VideoHandler struct {
@@ -42,6 +42,9 @@ func (h *VideoHandler) respondError(c *gin.Context, err error) {
 	case errors.Is(err, domain.ErrVideoNotPlayable):
 		// 409 表达“存在但当前生命周期不可播放”，与 404 的资源不存在区分开。
 		web.WriteError(c, http.StatusConflict, "视频不可播放")
+	case errors.Is(err, domain.ErrCoverNotFound):
+		// 视频存在但还没有 Worker 生成的封面：404 而不是 500，客户端可稍后重试
+		web.WriteError(c, http.StatusNotFound, "封面不存在")
 	default:
 		slog.Error("服务器内部错误", "error", err)
 		web.WriteError(c, http.StatusInternalServerError, "internal error")
@@ -93,6 +96,8 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc
 		rg.GET("/:id", h.Get)
 		rg.GET("/", h.List)
 		rg.GET("/:id/play", h.Play)
+		// M05新增获取封面临时URL
+		rg.GET("/:id/cover", h.Cover)
 	}
 }
 
@@ -254,7 +259,7 @@ func (h *VideoHandler) CreateUploadPartURLs(c *gin.Context) {
 		web.WriteError(c, http.StatusBadRequest, "无效请求："+err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second * 3)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
 	defer cancel()
 	parts, err := h.svc.CreateUploadPartURLs(ctx, userID, videoID, req.PartNumbers)
 	if err != nil {
@@ -357,4 +362,21 @@ func (h *VideoHandler) Play(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	// 重定位到临时URL上，前端直接自动跳转
 	http.Redirect(c.Writer, c.Request, playback.URL, http.StatusFound)
+}
+
+// 申请一个封面临时URL，也不需要登录
+func (h *VideoHandler) Cover(c *gin.Context) {
+	id, ok := parseID(c)
+	if !ok {
+		web.WriteError(c, http.StatusBadRequest, "invalid video id")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), videoRequestTimeout)
+	defer cancel()
+	cover, err := h.svc.GetCoverURL(ctx, id)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+	c.Redirect(http.StatusFound, cover.URL)
 }
