@@ -178,7 +178,7 @@ func (s *VideoService) Update(ctx context.Context, userID, videoID int64, title,
 
 // 删除视频
 // 跟更新几乎一样，也要验证权限
-func (s *VideoService) Delete(ctx context.Context, videoID, userID int64) error {
+func (s *VideoService) Delete(ctx context.Context, userID, videoID int64) error {
 	video, err := s.repo.FindByID(ctx, videoID)
 	if err != nil {
 		return fmt.Errorf("删除前查找视频:%w", err)

@@ -229,7 +229,7 @@ func (h *VideoHandler) Delete(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c, videoRequestTimeout)
 	defer cancel()
-	if err := h.svc.Delete(ctx, videoID, userID); err != nil {
+	if err := h.svc.Delete(ctx, userID, videoID); err != nil {
 		h.respondError(c, err)
 		return
 	}
