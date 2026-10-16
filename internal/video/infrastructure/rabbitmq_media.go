@@ -321,6 +321,10 @@ func (c *RabbitMQMediaConsumer) Run(ctx context.Context) error {
 	if err := ch.Qos(1, 0, false); err != nil {
 		return fmt.Errorf("设置Qos: %w", err)
 	}
+	// 设置发布确认！重试重发/死信投递都在这个通道上用
+	if err := ch.Confirm(false); err != nil {
+		return fmt.Errorf("设置消费通道为confirm模式: %w", err)
+	}
 	// 消费，第一个false是关闭自动确认，采用手动确认，返回一个chan，消费者就监听这个chan，从里面等任务
 	deliveries, err := ch.Consume(mediaQueue, "", false, false, false, false, nil)
 	if err != nil {
