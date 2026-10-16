@@ -1,6 +1,6 @@
 module MiniTube
 
-go 1.27.0
+go 1.25.0
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.47.1
@@ -10,6 +10,7 @@ require (
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-sql-driver/mysql v1.8.1
 	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/rabbitmq/amqp091-go v1.15.0
 	github.com/spf13/viper v1.21.0
 	golang.org/x/crypto v0.48.0
 	gorm.io/driver/mysql v1.6.0

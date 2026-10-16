@@ -51,7 +51,9 @@ func (r *VideoRepository) List(ctx context.Context, cursor int64, limit int) ([]
 	var videos []domain.Video
 	// 先塞上下文和按id降序，以及查询limit+1条记录
 	// M04多一个Where条件，只查询状态为uploaded的视频
-	q := r.db.WithContext(ctx).Order("id DESC").Where("status = ?", domain.StatusUploaded).Limit(limit + 1)
+	// M05相对M04再次升级，Where更换为只有uploaded/processing/ready三个状态可以被公开查询
+	// 使用domain中提供的可查询集合即可
+	q := r.db.WithContext(ctx).Order("id DESC").Where("status IN ?", domain.PublishedStatuses).Limit(limit + 1)
 	// 如果不是第一页就筛掉之前看过的记录
 	if cursor != 0 {
 		q.Where("id < ?", cursor)
@@ -86,6 +88,12 @@ func (r *VideoRepository) Save(ctx context.Context, video *domain.Video) error {
 			"title":       video.Title,
 			"description": video.Description,
 			"status":      video.Status,
+			// M04漏的两个字段
+			"object_key":        video.ObjectKey,
+			"storage_upload_id": video.StorageUploadID,
+			// M05多的两个字段，转码产物位置和封面位置
+			"rendition_object_key": video.RenditionObjectKey,
+			"cover_object_key":     video.CoverObjectKey,
 			// ！关键，更新过后之后乐观锁计数+1
 			"version": video.Version + 1,
 		})

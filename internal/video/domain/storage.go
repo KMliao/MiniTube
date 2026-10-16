@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 )
 
@@ -16,8 +17,8 @@ import (
 // 一条的视频的三种状态: 正在上传/上传完成/上传终止，修改视频状态的地方需要引用这里的定义
 const (
 	StatusUploading = "uploading"
-	StatusUploaded = "uploaded"
-	StatusAborted = "aborted"
+	StatusUploaded  = "uploaded"
+	StatusAborted   = "aborted"
 )
 
 // 结构体部分
@@ -38,11 +39,11 @@ type ObjectInfo struct {
 
 // 领域性错误
 var (
-	ErrObjectNotFound = errors.New("文件不存在")
-	ErrUploadNotFound = errors.New("上传任务未找到")
+	ErrObjectNotFound      = errors.New("文件不存在")
+	ErrUploadNotFound      = errors.New("上传任务未找到")
 	ErrInvalidUploadStatus = errors.New("上传状态无效")
-	ErrInvalidUploadParts = errors.New("客户端声明分片与对象存储不匹配")
-	ErrVideoNotPlayable = errors.New("视频不可播放")
+	ErrInvalidUploadParts  = errors.New("客户端声明分片与对象存储不匹配")
+	ErrVideoNotPlayable    = errors.New("视频不可播放")
 	ErrUploadObjectMissing = errors.New("上传对象缺失")
 	// 这两个“文件未找到”表达的范围不同，代表的http响应码也不同
 	// ErrObjectNotFound 是对象存储层的通用“key 不存在”，代表404 notfound
@@ -66,12 +67,17 @@ type ObjectStorage interface {
 	// stat表示上传流程的最后一步，确认一下文件真的存在，返回文件信息
 	// 邻域错误中的ErrUploadObjectMissing和结构体中的ObjectInfo就在这里被用到
 	Stat(ctx context.Context, objectKey string) (ObjectInfo, error)
+	// M05新增两个小文件的上传和下载方法，大文件依然走分片
+	// 上传一段字节流（适用于封面 JPEG 等小对象）
+	PutObject(ctx context.Context, key, contentType string, r io.Reader) error
+	// 打开对象的读取流，调用方负责 Close（ffmpeg adapter 下载源视频用）
+	GetObject(ctx context.Context, key string) (io.ReadCloser, error)
 }
 
 // 规则函数
 // 1.返回一个唯一存储Key，不需要参数，返回 Key + Error
 func NewSourceObjectKey() (string, error) {
-	// 长128bit的随机字符串以避免撞Key，同时数据库加上unique限制 
+	// 长128bit的随机字符串以避免撞Key，同时数据库加上unique限制
 	buf := make([]byte, 16)
 	// rand.Read是一个用随机字符填充的方法
 	if _, err := rand.Read(buf); err != nil {
@@ -80,4 +86,3 @@ func NewSourceObjectKey() (string, error) {
 	// 拼上前缀方便区分，注意，这里的“/”并不代表路径，就是一整个Key
 	return "videos/" + hex.EncodeToString(buf) + "/source", nil
 }
-

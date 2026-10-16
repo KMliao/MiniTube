@@ -1,6 +1,7 @@
 package s3
 
 import (
+	"MiniTube/internal/platform/config"
 	"context"
 	"errors"
 	"fmt"
@@ -8,7 +9,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"MiniTube/internal/platform/config"
 )
 
 // NewClient 按配置组装一个可用的 S3 客户端。

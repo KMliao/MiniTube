@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"time"
-	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 )
 
@@ -22,16 +24,16 @@ type S3ObjectStorage struct {
 	// client执行真正的S3调用
 	// presign 复用 client 的凭证/region 配置，专门生成限时签名 URL
 	// bucket 是当前配置环境使用的对象桶，生产环境通常一个服务/环境一个桶或前缀
-	client *s3.Client
+	client  *s3.Client
 	presign *s3.PresignClient
-	bucket string
+	bucket  string
 }
 
 func NewS3ObjectStorage(client *s3.Client, bucket string) *S3ObjectStorage {
 	return &S3ObjectStorage{
-		client: client,
+		client:  client,
 		presign: s3.NewPresignClient(client),
-		bucket: bucket,
+		bucket:  bucket,
 	}
 }
 
@@ -52,13 +54,12 @@ func storageError(operation string, err error) error {
 	return fmt.Errorf("%s:%w", operation, err)
 }
 
-
 // 创建分片上传任务并返回上传任务对应的ID
 func (s *S3ObjectStorage) CreateMultipartUpload(ctx context.Context, objectKey string) (string, error) {
 	// ID要进一步从返回值中拿，还要解引用成string，因为全是指针
 	out, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
-		Bucket: aws.String(s.bucket),
-		Key: aws.String(objectKey),	
+		Bucket:      aws.String(s.bucket),
+		Key:         aws.String(objectKey),
 		ContentType: aws.String("video/mp4"),
 	})
 	if err != nil {
@@ -77,9 +78,9 @@ func (s *S3ObjectStorage) PresignUploadPart(ctx context.Context, uploadID, objec
 	// 并且ttl的提供方式是回调函数
 	// 后面签发临时播放URL也是一模一样的做法
 	req, err := s.presign.PresignUploadPart(ctx, &s3.UploadPartInput{
-		Bucket: aws.String(s.bucket),
-		UploadId: aws.String(uploadID),
-		Key: aws.String(objectKey),
+		Bucket:     aws.String(s.bucket),
+		UploadId:   aws.String(uploadID),
+		Key:        aws.String(objectKey),
 		PartNumber: aws.Int32(int32(partNumber)),
 	}, func(po *s3.PresignOptions) {
 		po.Expires = ttl
@@ -88,14 +89,14 @@ func (s *S3ObjectStorage) PresignUploadPart(ctx context.Context, uploadID, objec
 		return "", fmt.Errorf("签发临时上传URL:%w", err)
 	}
 	return req.URL, nil
-} 
+}
 
 // 返回对象存储确认的所有已上传分片，分片很多时会被截断，但AWS SDK自带分页逻辑，直接用
 func (s *S3ObjectStorage) ListParts(ctx context.Context, uploadID, objectKey string) ([]domain.CompletedPart, error) {
 	// 创建一个s3分页器
 	paginator := s3.NewListPartsPaginator(s.client, &s3.ListPartsInput{
-		Bucket: aws.String(s.bucket),
-		Key: aws.String(objectKey),
+		Bucket:   aws.String(s.bucket),
+		Key:      aws.String(objectKey),
 		UploadId: aws.String(uploadID),
 	})
 	// 准备一个domain.CompletedPart的切片放已完成上传的分片
@@ -114,8 +115,8 @@ func (s *S3ObjectStorage) ListParts(ctx context.Context, uploadID, objectKey str
 			}
 			out = append(out, domain.CompletedPart{
 				PartNumber: int(*v.PartNumber),
-				ETag: *v.ETag,
-				Size: *v.Size,
+				ETag:       *v.ETag,
+				Size:       *v.Size,
 			})
 		}
 	}
@@ -193,3 +194,29 @@ func (s *S3ObjectStorage) PresignGet(ctx context.Context, objectKey string, ttl 
 	return req.URL, nil
 }
 
+// 上传小文件, 以流数据的形式上传
+func (s *S3ObjectStorage) PutObject(ctx context.Context, key, contentType string, r io.Reader) error {
+	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:      aws.String(s.bucket),
+		Key:         aws.String(key),
+		ContentType: aws.String(contentType),
+		Body:        r,
+	})
+	if err != nil {
+		return storageError("存储文件", err)
+	}
+	return nil
+}
+
+// 打开目标文件的读取流，调用方读完必须记得 Close，否则HTTP连接不会回到连接池中
+// 用于从对象存储中获取一个文件
+func (s *S3ObjectStorage) GetObject(ctx context.Context, key string) (io.ReadCloser, error) {
+	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return nil, storageError("获取文件", err)
+	}
+	return out.Body, nil
+}

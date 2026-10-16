@@ -45,13 +45,31 @@ type JWTConfig struct {
 
 // 对象存储相关config结构体定义
 type StorageConfig struct {
-	Endpoint  string `mapstructure:"endpoint"`
-	AccessKey string `mapstructure:"access_key"`
+	Endpoint   string        `mapstructure:"endpoint"`
+	AccessKey  string        `mapstructure:"access_key"`
 	SecretKey  string        `mapstructure:"secret_key"`
 	Bucket     string        `mapstructure:"bucket"`
 	Region     string        `mapstructure:"region"`
 	UseSSL     bool          `mapstructure:"use_ssl"`
 	PresignTTL time.Duration `mapstructure:"presign_ttl"`
+}
+
+// 消息队列相关config结构体定义
+type MQConfig struct {
+	Host     string `mapstructure:"host"`
+	Port     int    `mapstructure:"port"`
+	User     string `mapstructure:"user"`
+	Password string `mapstructure:"password"`
+}
+
+// 转码worker相关config结构体定义
+type WorkerConfig struct {
+	// FFmpegPath 是 ffmpeg 可执行文件路径
+	FFmpegPath string `mapstructure:"ffmpeg_path"`
+	// MaxRetry 是单条任务的最大尝试次数；超过后进 DLQ 并把视频标记 failed
+	MaxRetry int `mapstructure:"max_retry"`
+	// JobTimeout 是单条任务的处理超时，防止坏输入把 Worker 卡死
+	JobTimeout time.Duration `mapstructure:"job_timeout"`
 }
 
 // 总config结构体定义，汇总上面的全部
@@ -61,6 +79,8 @@ type Config struct {
 	Database DatabaseConfig `mapstructure:"database"`
 	JWT      JWTConfig      `mapstructure:"jwt"`
 	Storage  StorageConfig  `mapstructure:"storage"`
+	MQ       MQConfig       `mapstructure:"mq"`
+	Worker   WorkerConfig   `mapstructure:"worker"`
 }
 
 // 对外提供调用viper读取配置的方法，返回配置结构体（指针指针！！） + 错误
@@ -96,6 +116,15 @@ func Load() (*Config, error) {
 	v.SetDefault("storage.region", "us-east-1")
 	v.SetDefault("storage.use_ssl", false)
 	v.SetDefault("storage.presign_ttl", "15m")
+	// 添加上消息队列相关注册
+	v.SetDefault("mq.host", "127.0.0.1")
+	v.SetDefault("mq.port", 5672)
+	v.SetDefault("mq.user", "minitube")
+	v.SetDefault("mq.password", "minitube")
+	// 添加上转码worker相关注册
+	v.SetDefault("worker.ffmpeg_path", "ffmpeg")
+	v.SetDefault("worker.max_retry", 3)
+	v.SetDefault("worker.job_timeout", "5m")
 
 	// 加载环境变量（配置和环境变量谁先谁后无所谓，只要注册了就会被环境变量覆盖）
 	// 固定操作，把配置键里的 "." 替换成 "_"，然后加载环境变量

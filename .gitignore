@@ -20,3 +20,14 @@ Thumbs.db
 
 # logs
 *.log
+
+# api服务冒烟脚本
+scripts/
+
+# 测试视频
+testassets/
+
+# docker
+.dockerignore
+docker-compose.yml
+build/

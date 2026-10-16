@@ -57,15 +57,15 @@ type VideoListResponse struct {
 
 // 一个分片的限时直传URL响应
 type UploadPartResponse struct {
-	PartNumber int `json:"part_number"`
-	Method string	`json:"method"`
-	URL string	`json:"url"`
-	ExpiresAt time.Time `json:"expires_at"`
+	PartNumber int       `json:"part_number"`
+	Method     string    `json:"method"`
+	URL        string    `json:"url"`
+	ExpiresAt  time.Time `json:"expires_at"`
 }
 
 // 一堆分片的限时直传URL响应
 type UploadPartsResponse struct {
-	Parts []UploadPartResponse `json:"parts"` 
+	Parts []UploadPartResponse `json:"parts"`
 }
 
 // 一个对象存储确认存在的分片的响应
@@ -131,8 +131,8 @@ func NewUploadedPartsResponse(parts []domain.CompletedPart) UploadedPartsRespons
 	for _, part := range parts {
 		out = append(out, UploadedPartResponse{
 			PartNumber: part.PartNumber,
-			ETag: part.ETag,
-			Size: part.Size,
+			ETag:       part.ETag,
+			Size:       part.Size,
 		})
 	}
 	return UploadedPartsResponse{Parts: out}
