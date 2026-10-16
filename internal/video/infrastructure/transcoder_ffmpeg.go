@@ -107,7 +107,8 @@ func (t *FFmpegTranscoder) Transcode(ctx context.Context, sourceKey string) (str
 	// 下载源视频
 	// 调用封装好的下载视频函数，并且传入回调函数
 	// 这里直接原地定义函数传进去，它里面会执行FFmpeg的一些命令实现粗糙转码
-	err := withDownloadedObject(ctx, t.store, renditionKey, func(localPath string) error {
+	// 别传错key了，这里要下载源视频，所以传的是sourceKey
+	err := withDownloadedObject(ctx, t.store, sourceKey, func(localPath string) error {
 		// 从临时文件完整路径再拼一个".rendition.mp4"的尾巴,得到类似/tmp/minitube-src-123456.mp4.rendition.mp4的东西
 		// 它也是合法的,操作系统只看最后一个后缀,所以它可以是一个mp4文件
 		// 这是由 minitube-src-123456.mp4 产生的 rendition 输出文件, FFmpeg处理过程中需要再产生一个中间产物, 就是它, 也是会被回传到存储中的对象
