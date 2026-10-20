@@ -6,6 +6,8 @@ import (
 	"MiniTube/internal/platform/database"
 	"MiniTube/internal/platform/logger"
 	"MiniTube/internal/platform/mq"
+	// 改一下名防止撞车redis包
+	redisplatform "MiniTube/internal/platform/redis"
 	"MiniTube/internal/platform/s3"
 	"MiniTube/internal/platform/token"
 	"MiniTube/internal/platform/web"
@@ -42,7 +44,7 @@ func main() {
 	log := logger.New(cfg.App.Env)
 	slog.SetDefault(log)
 
-	// 第三步：连接数据库和对象存储和rabbitMQ，db在这里的用处是进一步获取数据库对象
+	// 第三步：连接数据库和对象存储和rabbitMQ和redis，db在这里的用处是进一步获取数据库对象
 	// 优雅退出时需要关闭连接池，连接池相关的还是跟数据库对象有关
 	db, err := database.NewMySQL(cfg.Database)
 	if err != nil {
@@ -83,6 +85,17 @@ func main() {
 		log.Error("设置转码任务发布者失败", "error", err)
 		os.Exit(1)
 	}
+	// 连接redis
+	rdb := redisplatform.NewClient(cfg.Redis)
+	defer rdb.Close()
+	// 显式Ping一下，有问题就炸掉
+	redisCtx, cancelRedis := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := redisplatform.Ping(redisCtx, rdb); err != nil {
+		cancelRedis()
+		log.Error("测试redis失败", "error", err)
+		os.Exit(1)
+	}
+	cancelRedis()
 	// 初始化一切需要的服务，自底向上初始化：token -> repository -> service -> handler，别忘了还有中间件也需要初始化
 	tokenManager, err := token.NewManager(cfg.JWT.Secret, cfg.JWT.TTL)
 	if err != nil {
@@ -93,15 +106,18 @@ func main() {
 	userRepo := userinfra.NewUserRepository(db)
 	videoRepo := videoinfra.NewVideoRepository(db)
 	storageRepo := videoinfra.NewS3ObjectStorage(s3Client, cfg.Storage.Bucket)
+	videoCache := videoinfra.NewRedisVideoCache(rdb, cfg.Cache.VideoTTL, cfg.Cache.NotFoundTTL)
+	hotIndex := videoinfra.NewRedisHotIndex(rdb)
 	userSvc := userapp.NewUserService(userRepo, tokenManager)
-	videoSvc := videoapp.NewVideoService(videoRepo, storageRepo, cfg.Storage.PresignTTL, jobPublisher)
+	videoSvc := videoapp.NewVideoService(videoRepo, storageRepo, cfg.Storage.PresignTTL, jobPublisher, videoCache, hotIndex)
 	userHandler := userhttp.NewUserHandler(userSvc)
 	videoHandler := videohttp.NewVideoHandler(videoSvc)
 	authMW := web.Auth(tokenManager)
+	ratelimit := web.RateLimit(rdb, cfg.RateLimit.PerMinute)
 
 	// 第四步：启动HTTP服务, 不直接 r.Run() 启动，而是自己定义httpserver，这样可以设置超时
 	// 参数中传入路由需要的Handler和中间件
-	r := router.New(userHandler, videoHandler, authMW)
+	r := router.New(userHandler, videoHandler, authMW, ratelimit)
 	server := &http.Server{
 		// 注意这里的Addr要传入端口，不是ip(阴不阴啊还要自己补个“:”在前面)
 		Addr: ":" + cfg.App.Port,

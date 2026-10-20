@@ -72,6 +72,27 @@ type WorkerConfig struct {
 	JobTimeout time.Duration `mapstructure:"job_timeout"`
 }
 
+// Redis 连接参数
+type RedisConfig struct {
+	Addr     string `mapstructure:"addr"`
+	Password string `mapstructure:"password"`
+	DB       int    `mapstructure:"db"`
+}
+
+// 视频详情缓存的 TTL 策略
+type CacheConfig struct {
+	// 正常视频详情的缓存时长，实际使用时再叠加 ±10% 抖动防雪崩
+	VideoTTL time.Duration `mapstructure:"video_ttl"`
+	// 视频不存在负缓存的时长，故意远短于正常缓存：防穿透，同时让新建视频尽快可见
+	NotFoundTTL time.Duration `mapstructure:"not_found_ttl"`
+}
+
+// RateLimitConfig 全站限流配置
+type RateLimitConfig struct {
+	// 每个客户端 IP 每分钟允许的请求数，超过返回 429
+	PerMinute int `mapstructure:"per_minute"`
+}
+
 // 总config结构体定义，汇总上面的全部
 type Config struct {
 	// 这里也要写注解，别漏了，对应最外层的标签
@@ -81,6 +102,9 @@ type Config struct {
 	Storage  StorageConfig  `mapstructure:"storage"`
 	MQ       MQConfig       `mapstructure:"mq"`
 	Worker   WorkerConfig   `mapstructure:"worker"`
+	Redis RedisConfig `mapstructure:"redis"`
+	Cache CacheConfig `mapstructure:"cache"`
+	RateLimit RateLimitConfig `mapstructure:"ratelimit"`
 }
 
 // 对外提供调用viper读取配置的方法，返回配置结构体（指针指针！！） + 错误
@@ -125,6 +149,13 @@ func Load() (*Config, error) {
 	v.SetDefault("worker.ffmpeg_path", "ffmpeg")
 	v.SetDefault("worker.max_retry", 3)
 	v.SetDefault("worker.job_timeout", "5m")
+	// 添加上redis配置，视频缓存配置，全站限流配置
+	v.SetDefault("redis.addr", "127.0.0.1:6379")
+	v.SetDefault("redis.password", "")
+	v.SetDefault("redis.db", 0)
+	v.SetDefault("cache.video_ttl", "10m")
+	v.SetDefault("cache.not_found_ttl", "30s")
+	v.SetDefault("ratelimit.per_minute", 120)
 
 	// 加载环境变量（配置和环境变量谁先谁后无所谓，只要注册了就会被环境变量覆盖）
 	// 固定操作，把配置键里的 "." 替换成 "_"，然后加载环境变量

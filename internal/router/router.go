@@ -5,14 +5,13 @@ import (
 	userhttp "MiniTube/internal/user/delivery/http"
 	videohttp "MiniTube/internal/video/delivery/http"
 	"net/http"
-
 	"github.com/gin-gonic/gin"
 )
 
 // 路由初始化部分并返回一个*gin.Engine的路由对象，这里没有什么错误要抛出
 
 // 依赖全部通过参数注入,router 只负责插线，不负责构造任何 handler/中间件
-func New(userHandler *userhttp.UserHandler, videoHandler *videohttp.VideoHandler, auth gin.HandlerFunc) *gin.Engine {
+func New(userHandler *userhttp.UserHandler, videoHandler *videohttp.VideoHandler, auth gin.HandlerFunc, ratelimit gin.HandlerFunc) *gin.Engine {
 	// 使用New()得到一个完全干净的路由对象，自己配置中间件
 	// Default()是 New + Logger + Recovery的组合
 	r := gin.New()
@@ -27,6 +26,8 @@ func New(userHandler *userhttp.UserHandler, videoHandler *videohttp.VideoHandler
 
 	// 路由分组，先分版本号
 	v1 := r.Group("/v1")
+	// 除了health不挂，全站都挂上限流中间件
+	v1.Use(ratelimit)
 	// 在版本号基础上按功能继续分
 	users := v1.Group("/users")
 	videos := v1.Group("/videos")

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"sort"
 	"time"
+	"golang.org/x/sync/singleflight"
 )
 
 type VideoService struct {
@@ -17,9 +18,13 @@ type VideoService struct {
 	presignTTL time.Duration
 	// M05新增一个转码任务发布者对象
 	jobs domain.TranscodeJobPublisher
+	// M06新增三个成员：singleflight合并api请求/cache视频缓存/hot视频热榜
+	sf singleflight.Group
+	cache domain.VideoDetailCache
+	hot domain.HotVideoIndex
 }
 
-func NewVideoService(repo domain.VideoRepository, storage domain.ObjectStorage, presignTTL time.Duration, jobs domain.TranscodeJobPublisher) *VideoService {
+func NewVideoService(repo domain.VideoRepository, storage domain.ObjectStorage, presignTTL time.Duration, jobs domain.TranscodeJobPublisher, cache domain.VideoDetailCache, hot domain.HotVideoIndex) *VideoService {
 	// 做一下临时有效时间的校验
 	if presignTTL <= 0 {
 		presignTTL = time.Minute * 15
@@ -31,6 +36,10 @@ func NewVideoService(repo domain.VideoRepository, storage domain.ObjectStorage, 
 		presignTTL: presignTTL,
 		// 注入转码任务发布者
 		jobs: jobs,
+		// 注入视频缓存和视频热榜
+		// singleflight不用注入，零值就可以用了
+		cache: cache,
+		hot: hot,
 	}
 }
 
@@ -78,20 +87,113 @@ func (s *VideoService) CreateUpload(ctx context.Context, userID int64, title, de
 	return video, nil
 }
 
-// 按id拿一个视频
+// 按id拿一个视频，先访问redis，命中不了再访问数据库然后回写redis（cache-aside）
+// 完整流程：缓存查询 →（miss 时合并回源）→ MySQL（同一进程内并发miss同一个id时singleflight合并，只请求一次数据库） → 回填缓存 → 热门计数
 func (s *VideoService) Get(ctx context.Context, id int64) (*domain.Video, error) {
-	video, err := s.repo.FindByID(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("查找视频失败:%w", err)
+	// 读缓存，根据err的状态决定怎么走
+	cached, err := s.cache.Get(ctx, id)
+	switch {
+	case errors.Is(err, domain.ErrCacheMiss):
+		// 未命中缓存，什么都不做，后续的处理会自然访问数据库写入redis
+	case errors.Is(err, domain.ErrCachedNotFound):
+		// 命中负缓存，即短时间内这个id被确认过不存在，直接返回视频不存在的领域错误
+		// 作用是防缓存穿透，恶意扫描不存在的id不会穿透到数据库
+		return nil, domain.ErrVideoNotFound
+	case err == nil:
+		// 正常命中缓存，返回缓存并给视频浏览量+1
+		s.countView(ctx, id)
+		return cached, nil
+	default:
+		slog.Warn("视频缓存读取失败", "video_id", id, "error", err)
 	}
-	// 不是uploaded状态的视频就拿不到
-	// M05换成不是发布状态的视频就拿不到
-	// 视频分页数据可以直接由infrastructure过滤掉，但是这里是拿单个视频，要FindByID
-	// FindByID要能拿到任何视频，所以只能在这里做限制
-	if !domain.IsPublished(video.Status) {
+	// 能到这里说明缓存没命中（又分视频存在和视频不存在的情况）
+	// singleflight请求合并，同一进程内并发miss同一个id时，只有第一个线程真正查DB，其余共享它的结果
+	// 同一个进程内，相同key的并发请求会被sf合并成一次函数调用
+	// 重点是key和函数调用，都要我们提供
+	// key按视频id走，可以自然把同一个视频的请求合并
+	// 函数调用负责：再查一次缓存->访问数据库拿视频->写视频缓存/负缓存->返回视频
+	// 浏览量+1放在外面，不然相当于同一个视频访问了N次，但是只加了1次浏览量
+	v, err, _ := s.sf.Do(fmt.Sprintf("video:%d", id), func() (interface{}, error) {
+		// 再查一次缓存，合并等待期间缓存可能已被并发请求回填，如果已经有了就不用查DB了
+		cached, err := s.cache.Get(ctx, id)
+		if err == nil {
+			return cached, nil
+		}
+		if errors.Is(err, domain.ErrCachedNotFound) {
+			return nil, domain.ErrVideoNotFound
+		}
+		// 未命中就查数据库
+		video, err := s.repo.FindByID(ctx, id)
+		if err != nil {
+			// 进一步判断是不是视频不存在，若视频不存在则写一份负缓存标记它
+			if errors.Is(err, domain.ErrVideoNotFound) {
+				if putErr := s.cache.PutNotFound(ctx, id); putErr != nil {
+					return nil, domain.ErrVideoNotFound
+				}
+			}
+			return nil, fmt.Errorf("查找视频 %d: %w", id, err)
+		}
+		// 拿到视频后判断一下是不是发布状态，只有发布状态可以被Get到和被写入redis
+		if !domain.IsPublished(video.Status) {
+			return nil, domain.ErrVideoNotFound
+		}
+		// 回写redis
+		if putErr := s.cache.Put(ctx, id, video); putErr != nil {
+			slog.Warn("写入视频缓存失败", "video_id", id, "error", putErr)
+		}
+		return video, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("singleflight合并请求失败:%w", err)
+	}
+	// singleflight回来的值是any类型，要做一个断言转成视频类型
+	video, ok := v.(*domain.Video)
+	if !ok {
+		// 成功路径一定是视频，不ok不可能出现，按404兜底
 		return nil, domain.ErrVideoNotFound
 	}
+	// 浏览量+1
+	s.countView(ctx, video.ID)
 	return video, nil
+}
+
+// 热门统计的写入点，每次公开详情浏览 +1，一个小工具函数，在Get中被使用
+func (s *VideoService) countView(ctx context.Context, id int64) {
+	if err := s.hot.IncrView(ctx, id); err != nil {
+		slog.Warn("增加浏览量失败", "video_id", id, "error", err)
+	}
+}
+
+// 返回浏览量最高的 n 个视频, 注意返回值的样子哦
+func (s *VideoService) HotVideos(ctx context.Context, n int) ([]*domain.Video, error) {
+	// n的兜底，默认10个最多50个
+	if n <= 0 {
+		n = 10
+	}
+	if n > 50 {
+		n = 50
+	}
+	// 拿topN个id
+	ids, err := s.hot.Top(ctx, n)
+	if err != nil {
+		// 榜单读失败返回空榜单而不是500，允许失败
+		slog.Warn("读取视频热榜失败", "error", err)
+		return []*domain.Video{}, nil
+	}
+	// 循环访问数据库拿视频
+	out := make([]*domain.Video, 0, len(ids))
+	for _, id := range ids {
+		video, err := s.repo.FindByID(ctx, id)
+		if err != nil {
+			continue // 视频可能已被删除/下架，榜单跳过，不报错
+		}
+		if !domain.IsPublished(video.Status) {
+			// 不是发布状态的视频不对外展示
+			continue
+		}
+		out = append(out, video)
+	}
+	return out, nil
 }
 
 // 获取一页的视频数据（这里是上面定义的页大小限制发挥作用的地方）
@@ -173,6 +275,10 @@ func (s *VideoService) Update(ctx context.Context, userID, videoID int64, title,
 		// 错误上抛，handler中负责翻译成409
 		return nil, fmt.Errorf("更新视频:%w", err)
 	}
+	// 更新和删除都要删除redis中视频对应的缓存，下次再访问视频自然更新
+	if err := s.cache.Invalidate(ctx, video.ID); err != nil {
+		slog.Warn("删除视频缓存失败", "video_id", video.ID, "error", err)
+	}
 	return video, nil
 }
 
@@ -192,6 +298,10 @@ func (s *VideoService) Delete(ctx context.Context, userID, videoID int64) error 
 	}
 	if err := s.repo.Delete(ctx, videoID); err != nil {
 		return fmt.Errorf("删除视频失败:%w", err)
+	}
+	// 更新和删除都要删除redis中视频对应的缓存，下次再访问视频自然更新
+	if err := s.cache.Invalidate(ctx, video.ID); err != nil {
+		slog.Warn("删除视频缓存失败", "video_id", video.ID, "error", err)
 	}
 	return nil
 }
