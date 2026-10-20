@@ -102,6 +102,9 @@ type Config struct {
 	Storage  StorageConfig  `mapstructure:"storage"`
 	MQ       MQConfig       `mapstructure:"mq"`
 	Worker   WorkerConfig   `mapstructure:"worker"`
+	Redis RedisConfig `mapstructure:"redis"`
+	Cache CacheConfig `mapstructure:"cache"`
+	RateLimit RateLimitConfig `mapstructure:"ratelimit"`
 }
 
 // 对外提供调用viper读取配置的方法，返回配置结构体（指针指针！！） + 错误
