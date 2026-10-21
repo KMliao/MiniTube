@@ -4,6 +4,7 @@ import (
 	// 格式：别名 + 导入路径（只能是路径！不能把包名也写进来！！如果没写别名，那就是路径中自己声明的包名，这里写出来是为了方便看）
 	userhttp "MiniTube/internal/user/delivery/http"
 	videohttp "MiniTube/internal/video/delivery/http"
+	interactionhttp "MiniTube/internal/interaction/delivery/http"
 	"net/http"
 	"github.com/gin-gonic/gin"
 )
@@ -11,7 +12,7 @@ import (
 // 路由初始化部分并返回一个*gin.Engine的路由对象，这里没有什么错误要抛出
 
 // 依赖全部通过参数注入,router 只负责插线，不负责构造任何 handler/中间件
-func New(userHandler *userhttp.UserHandler, videoHandler *videohttp.VideoHandler, auth gin.HandlerFunc, ratelimit gin.HandlerFunc) *gin.Engine {
+func New(userHandler *userhttp.UserHandler, videoHandler *videohttp.VideoHandler, interactionHandler *interactionhttp.InteractionHandler, auth gin.HandlerFunc, ratelimit gin.HandlerFunc) *gin.Engine {
 	// 使用New()得到一个完全干净的路由对象，自己配置中间件
 	// Default()是 New + Logger + Recovery的组合
 	r := gin.New()
@@ -25,7 +26,7 @@ func New(userHandler *userhttp.UserHandler, videoHandler *videohttp.VideoHandler
 	})
 
 	// 路由分组，先分版本号
-	v1 := r.Group("/v1")
+	v1 := r.Group("/api/v1")
 	// 除了health不挂，全站都挂上限流中间件
 	v1.Use(ratelimit)
 	// 在版本号基础上按功能继续分
@@ -34,5 +35,7 @@ func New(userHandler *userhttp.UserHandler, videoHandler *videohttp.VideoHandler
 	// 调用业务领域中提供的方法挂载函数
 	userhttp.RegisteredRoutes(users, userHandler, auth)
 	videohttp.RegisteredRoutes(videos, videoHandler, auth)
+	// 社交行为路由不用分组，因为前缀涉及视频和用户
+	interactionhttp.RegisteredRoutes(v1, interactionHandler, auth)
 	return r
 }
