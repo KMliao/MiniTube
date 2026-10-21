@@ -97,7 +97,7 @@ func (r *InteractionRepository) InsertComment(ctx context.Context, c *domain.Com
 // 2.返回某个视频的一页评论，游标分页，按评论id降序，相当于让新的评论在前面
 // 这里只管返回[]domain.Comment，由application进一步包装成业务分页形状
 func (r *InteractionRepository) ListComments(ctx context.Context, videoID, cursor int64, limit int) ([]domain.Comment, error) {
-	// 先拼查询条件，再根据cursor判断是不是第一页来决定要不要滤掉id大于cursor的视频
+	// 先拼查询条件，再根据cursor判断是不是第一页来决定要不要滤掉id大于cursor的评论
 	// 注意条件里有两个id，按视频id筛出来评论和按评论id降序排序
 	// 多取一条用来判断hasmore是否为true
 	q := r.db.Where("video_id = ?", videoID).Order("id DESC").Limit(limit + 1)
