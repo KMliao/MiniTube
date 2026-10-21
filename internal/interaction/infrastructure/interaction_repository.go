@@ -103,7 +103,8 @@ func (r *InteractionRepository) ListComments(ctx context.Context, videoID, curso
 	q := r.db.Where("video_id = ?", videoID).Order("id DESC").Limit(limit + 1)
 	if cursor > 0 {
 		// 别忘了赋值回来，链式执行断了就要记得赋值回来
-		q = q.Where("id < cursor")
+		// 还有别忘了写？占位符，不是直接id < cursor
+		q = q.Where("id < ?", cursor)
 	}
 	var comments []domain.Comment
 	if err := q.Find(&comments).Error; err != nil {
