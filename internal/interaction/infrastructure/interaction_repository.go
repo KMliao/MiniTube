@@ -102,7 +102,8 @@ func (r *InteractionRepository) ListComments(ctx context.Context, videoID, curso
 	// 多取一条用来判断hasmore是否为true
 	q := r.db.Where("video_id = ?", videoID).Order("id DESC").Limit(limit + 1)
 	if cursor > 0 {
-		q.Where("id < cursor")
+		// 别忘了赋值回来，链式执行断了就要记得赋值回来
+		q = q.Where("id < cursor")
 	}
 	var comments []domain.Comment
 	if err := q.Find(&comments).Error; err != nil {
