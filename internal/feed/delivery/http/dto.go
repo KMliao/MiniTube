@@ -1,0 +1,63 @@
+package http
+
+import (
+	"MiniTube/internal/feed/domain"
+	"time"
+)
+
+// feed流只有响应体，不需要请求体
+
+// feedvideo视频载体的对外视图
+// 会被关注流和hot流使用
+type FeedVideoResponse struct {
+	ID          int64     `json:"id"`
+	UserID      int64     `json:"user_id"`
+	Title       string    `json:"title"`
+	Description string    `json:"description"`
+	Status      string    `json:"status"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// FeedVideo转对外视图
+func NewFeedVideoResponse(v domain.FeedVideo) FeedVideoResponse {
+	return FeedVideoResponse{
+		ID:          v.ID,
+		UserID:      v.UserID,
+		Title:       v.Title,
+		Description: v.Description,
+		Status:      v.Status,
+		CreatedAt:   v.CreatedAt,
+		UpdatedAt:   v.UpdatedAt,
+	}
+}
+
+// 批量FeedVideo转对外视图
+func NewFeedVideoResponses(items []domain.FeedVideo) []FeedVideoResponse {
+	out := make([]FeedVideoResponse, 0, len(items))
+	for i := range items {
+		out = append(out, NewFeedVideoResponse(items[i]))
+	}
+	return out
+}
+
+// 关注流响应
+// 支持分页
+type FollowingFeedResponse struct {
+	// 视频以FeedVideoResponse形式提供
+	Feed       []FeedVideoResponse `json:"feed"`
+	NextCursor int64               `json:"next_cursor"`
+	HasMore    bool                `json:"has_more"`
+}
+
+// Hot流热榜中单个视频的响应
+type HotFeedItemResponse struct {
+	Video FeedVideoResponse `json:"video"`
+	// 分数返回给前端，便于展示/排序
+	Score float64           `json:"score"`
+}
+
+// Hot流整个榜单所有视频的响应
+type HotFeedResponse struct {
+	Feed []HotFeedItemResponse `json:"feed"`
+}
