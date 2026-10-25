@@ -1,0 +1,124 @@
+package http
+
+import (
+	"MiniTube/internal/feed/application"
+	"MiniTube/internal/feed/domain"
+	"MiniTube/internal/platform/web"
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
+
+// api的响应超时预算
+const feedRequestTimeout = 3 * time.Second
+
+type FeedHandler struct {
+	svc *application.FeedService
+}
+
+func NewFeedHandler(svc *application.FeedService) *FeedHandler {
+	return &FeedHandler{svc: svc}
+}
+
+// 从URL查询参数中解析分页的limit的工具函数
+func parseLimit(c *gin.Context) (int, bool) {
+	if raw := c.Query("limit"); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil {
+			return 0, false
+		}
+		return limit, true
+	}
+	return 0, true
+}
+
+// 错误 -> HTTP状态码
+func (h *FeedHandler) respondError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, domain.ErrInvalidCursor):
+		// 客户端传了看不懂的 cursor，重试前应该换参数
+		web.WriteError(c, http.StatusBadRequest, "分页cursor无效")
+
+	default:
+		// Feed 是读路径，内部错误细节只进服务端日志，响应对外统一 500
+		slog.Error("feed请求失败", "error", err)
+		web.WriteError(c, http.StatusInternalServerError, "服务端内部错误")
+	}
+}
+
+// 路由路径注册
+func RegisterRoutes(rg *gin.RouterGroup, h *FeedHandler, auth gin.HandlerFunc) {
+	rg.GET("/hot", h.Hot)
+	// 关注流需要登录才能看
+	rg.GET("/following", auth, h.Following)
+}
+
+// api部分
+// 1.关注流获取视频
+func (h *FeedHandler) Following(c *gin.Context) {
+	// 解析当前用户id
+	userID, ok := web.UserIDFrom(c)
+	if !ok {
+		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
+		return
+	}
+	// 准备分页参数
+	limit, ok := parseLimit(c)
+	if !ok {
+		web.WriteError(c, http.StatusBadRequest, "分页大小不合法")
+		return
+	}
+	var cursor int64
+	if raw := c.Query("cursor"); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v < 0 {
+			web.WriteError(c, http.StatusBadRequest, "分页cursor不合法")
+			return
+		}
+		cursor = v
+	}
+	// 派生超时上下文 
+	ctx, cancel := context.WithTimeout(c.Request.Context(), feedRequestTimeout)
+	defer cancel()
+	// 获取分页数据 
+	page, err := h.svc.Following(ctx, userID, cursor, limit)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+	// 批量转FeedVideo视图，构造关注流分页响应返回
+	c.JSON(http.StatusOK, FollowingFeedResponse{
+		Feed:       NewFeedVideoResponses(page.Items),
+		NextCursor: page.NextCursor,
+		HasMore:    page.HasMore,
+	})
+}
+
+// 2.获取Hot视频
+func (h *FeedHandler) Hot(c *gin.Context) {
+	// 派生超时上下文
+	ctx, cancel := context.WithTimeout(c.Request.Context(), feedRequestTimeout)
+	defer cancel()
+	// 获取热榜全部视频，HotItem形状
+	items, err := h.svc.Hot(ctx)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+	responses := make([]HotFeedItemResponse, 0, len(items))
+	for _, item := range items {
+		responses = append(responses, HotFeedItemResponse{
+			// 把HotItem里面的FeedVideo转成对外视图
+			Video: NewFeedVideoResponse(item.Video),
+			Score: item.Score,
+		})
+	}
+	c.JSON(http.StatusOK, HotFeedResponse{Feed: responses})
+}
+
+
