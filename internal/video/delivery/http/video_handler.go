@@ -98,8 +98,6 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc
 		rg.GET("/:id/play", h.Play)
 		// M05新增获取封面临时URL
 		rg.GET("/:id/cover", h.Cover)
-		// M06新增视频Hot榜单
-		rg.GET("/videos/hot", h.Hot)
 	}
 }
 
@@ -381,22 +379,4 @@ func (h *VideoHandler) Cover(c *gin.Context) {
 		return
 	}
 	c.Redirect(http.StatusFound, cover.URL)
-}
-
-// 获取Hot榜视频(拿多少个在这个方法这里决定)
-func (h *VideoHandler) Hot(c *gin.Context) {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), videoRequestTimeout)
-	defer cancel()
-	// 从Hot榜上拿前10个
-	videos, err := h.svc.HotVideos(ctx, 10)
-	if err != nil {
-		h.respondError(c, err)
-		return
-	}
-	// 依次转成对外视图返回响应
-	resp := make([]VideoResponse, 0, len(videos))
-	for _, v := range videos {
-		resp = append(resp, NewVideoResponse(v))
-	}
-	c.JSON(http.StatusOK, gin.H{"videos": resp})
 }
