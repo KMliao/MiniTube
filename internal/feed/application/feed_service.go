@@ -100,8 +100,11 @@ func (s *FeedService) Hot(ctx context.Context) ([]domain.HotItem, error) {
 		return nil, fmt.Errorf("获取Redis热榜失败:%w", err)
 	}
 	// 把id打包一下，批量回源成FeedVideo形状
-	ids := make([]int64, len(entries))
-	hotVideos := make([]domain.HotItem, len(entries))
+	// 注意，第二个参数是当前长度，第三个是容量
+	// 如果忽略容量, 那么len(entries)会解释为当前长度, 会直接得到一个含有很多0的切片
+	// 此时再往里append数据就错了,前面一堆无效数据
+	ids := make([]int64, 0, len(entries))
+	hotVideos := make([]domain.HotItem, 0, len(entries))
 	for _, v := range entries {
 		ids = append(ids, v.VideoID)
 	}
