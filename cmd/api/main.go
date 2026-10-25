@@ -111,9 +111,9 @@ func main() {
 	interactionRepo := interactioninfra.NewInteractionRepository(db)
 	storageRepo := videoinfra.NewS3ObjectStorage(s3Client, cfg.Storage.Bucket)
 	videoCache := videoinfra.NewRedisVideoCache(rdb, cfg.Cache.VideoTTL, cfg.Cache.NotFoundTTL)
-	hotIndex := videoinfra.NewRedisHotIndex(rdb)
+	viewCounter := videoinfra.NewRedisViewCounter(rdb)
 	userSvc := userapp.NewUserService(userRepo, tokenManager)
-	videoSvc := videoapp.NewVideoService(videoRepo, storageRepo, cfg.Storage.PresignTTL, jobPublisher, videoCache, hotIndex)
+	videoSvc := videoapp.NewVideoService(videoRepo, storageRepo, cfg.Storage.PresignTTL, jobPublisher, videoCache, viewCounter)
 	// 在初始化社交行为application前先新建一个跨业务gate
 	gate := serviceGate{videos: videoRepo, users: userRepo}
 	interactionSvc := interactionapp.NewInteractionService(interactionRepo, gate)
