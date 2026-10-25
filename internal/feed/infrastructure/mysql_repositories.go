@@ -78,14 +78,15 @@ func (r *HotFeedStore) RecentPublished(ctx context.Context, since time.Time, lim
 	// 读取数据库拿视频，并用子查询统计每个视频的点赞总数和评论总数
 	// 关键点：
 	// 1.SELECT里面涉及子查询时通常会换行，让它美观点，此时需要用``包住整个字符串，不要用""
+	// 注意给子查询的结果改名需要写在子查询那个大括号的外面，比如(SELECT COUNT(*) FROM video_likes AS l WHERE l.video_id = v.id) AS likes
 	// 2.Select中选中的字段要根据目标结构体的字段名改名，比如直接v.id就不行，因为结构体里是VideoID，所以要v.id AS video_id
 	// 3.Scan和Find都可以扫描多行数据
 	err := r.db.WithContext(ctx).
 		Table("videos AS v").
 		Select(`v.id AS video_id,
 				v.created_at AS published_at,
-			   (SELECT COUNT(*) FROM video_likes AS l WHERE l.video_id = v.id AS likes),
-			   (SELECT COUNT(*) FROM comments AS c WHERE c.video_id = v.id AS comments)`).
+			   (SELECT COUNT(*) FROM video_likes AS l WHERE l.video_id = v.id) AS likes,
+			   (SELECT COUNT(*) FROM comments AS c WHERE c.video_id = v.id) AS comments`).
 		Where("v.status IN ?", domain.PublishedVideoStatuses).
 		Where("v.created_at >= ?", since).
 		Order("v.id DESC").
