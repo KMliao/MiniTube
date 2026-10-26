@@ -9,11 +9,11 @@ import (
 	"gorm.io/gorm"
 )
 
-// 涉及访问“关系数据库”的domain接口放在这个infra里面实现
-// 具体来说有两个接口：
+// 涉及访问“关系数据库”的domain接口全部放在这个infra里面实现
+// 具体来说包含：
 // 1.关注流的读路径(对应FollowingFeedRepository接口)
-// 2.Hot流的读路径(HotFeedStore),读取候选视频 + 按视频id回源FeedVideo
-
+// 2.Hot流的读路径(HotFeedStore)，读取候选视频 + 按视频id回源FeedVideo
+// 3.Recommend流的数据库读取(RecommendFeedStore)，包含候选、回源和兴趣信号
 
 // 1.关注流读路径，实现FollowingFeedRepository接口
 type FollowingFeedRepository struct {
@@ -45,13 +45,13 @@ func (r *FollowingFeedRepository) ListFollowing(ctx context.Context, followerID 
 	// 先准备好需要的形状，一口气直接从数据库中查出需要的字段塞进去
 	var videos []domain.FeedVideo
 	q := r.db.WithContext(ctx).
-	Table("videos AS v").
-	Select("v.id, v.user_id, v.title, v.description, v.status, v.created_at, v.updated_at").
-	Joins("JOIN follows AS f ON v.user_id = f.followee_id").
-	Where("f.follower_id = ?", followerID).
-	Where("v.status IN ?", domain.PublishedVideoStatuses).
-	Order("v.id DESC").
-	Limit(limit+1)
+		Table("videos AS v").
+		Select("v.id, v.user_id, v.title, v.description, v.status, v.created_at, v.updated_at").
+		Joins("JOIN follows AS f ON v.user_id = f.followee_id").
+		Where("f.follower_id = ?", followerID).
+		Where("v.status IN ?", domain.PublishedVideoStatuses).
+		Order("v.id DESC").
+		Limit(limit + 1)
 	if cursor > 0 {
 		q = q.Where("v.id < ?", cursor)
 	}
@@ -121,7 +121,121 @@ func (r *HotFeedStore) VideosByIDs(ctx context.Context, ids []int64) ([]domain.F
 	return videos, nil
 }
 
+// 3.Recommend流数据库读取，实现RecommendFeedStore接口
+// 当前SQL和HotFeedStore很像，但类型、返回形状和domain端口都独立
+// 这样以后推荐流可以换候选窗口、打标逻辑或回源规则，而不会顺手改坏Hot流。
+type RecommendFeedStore struct {
+	db *gorm.DB
+}
+
+func NewRecommendFeedStore(db *gorm.DB) *RecommendFeedStore {
+	return &RecommendFeedStore{db: db}
+}
+
+// RecentPublished读取推荐候选池。
+// Recommend比Hot更依赖作者ID，所以SELECT中多一个v.user_id AS user_id
+// 因为推荐流需要知道候选视频是谁发的，这样才能候选视频是否命中了用户的三种兴趣行为，从而计算分数
+func (r *RecommendFeedStore) RecentPublished(ctx context.Context, since time.Time, limit int) ([]domain.RecommendCandidateStats, error) {
+	// 准备推荐候选的坑位
+	var stats []domain.RecommendCandidateStats
+
+	// 和Hot流一样，用子查询统计点赞数/评论数；区别是这里明确扫描作者ID。
+	err := r.db.WithContext(ctx).
+		Table("videos AS v").
+		Select(`v.id AS video_id,
+				v.user_id AS user_id,
+				v.created_at AS published_at,
+			   (SELECT COUNT(*) FROM video_likes AS l WHERE l.video_id = v.id) AS likes,
+			   (SELECT COUNT(*) FROM comments AS c WHERE c.video_id = v.id) AS comments`).
+		Where("v.status IN ?", domain.PublishedVideoStatuses).
+		Where("v.created_at >= ?", since).
+		Order("v.id DESC").
+		Limit(limit).
+		Scan(&stats).Error
+	if err != nil {
+		return nil, fmt.Errorf("推荐流列出最近发布的视频: %w", err)
+	}
+	return stats, nil
+}
+
+// VideosByIDs把推荐会话ZSet里的视频ID批量回源成FeedVideo
+func (r *RecommendFeedStore) VideosByIDs(ctx context.Context, ids []int64) ([]domain.FeedVideo, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	var videos []domain.FeedVideo
+	err := r.db.WithContext(ctx).
+		Table("videos AS v").
+		Select("v.id, v.user_id, v.title, v.description, v.status, v.created_at, v.updated_at").
+		Where("v.id IN ?", ids).
+		Where("v.status IN ?", domain.PublishedVideoStatuses).
+		Scan(&videos).Error
+	if err != nil {
+		return nil, fmt.Errorf("推荐流将视频id映射为FeedVideo: %w", err)
+	}
+	return videos, nil
+}
+
+// ViewerInterest把三种原始行为都压缩成“作者ID集合”。
+// 之所以存作者而不是视频ID，是为了让推荐公式只解释“你对谁感兴趣”，
+// 也能让一个作者的多条视频共享同一类兴趣信号。
+func (r *RecommendFeedStore) ViewerInterest(ctx context.Context, viewerID int64) (domain.ViewerInterest, error) {
+	interest := domain.ViewerInterest{
+		FollowedAuthorIDs:  make(map[int64]struct{}),
+		LikedAuthorIDs:     make(map[int64]struct{}),
+		CommentedAuthorIDs: make(map[int64]struct{}),
+	}
+
+	// 用户直接关注了哪些作者
+	var followedIDs []int64
+	err := r.db.WithContext(ctx).Raw(
+		`SELECT DISTINCT f.followee_id
+		FROM follows AS f
+		WHERE f.follower_id = ?`, viewerID,
+	).Scan(&followedIDs).Error
+	if err != nil {
+		return interest, fmt.Errorf("读取用户%d关注的作者: %w", viewerID, err)
+	}
+	for _, id := range followedIDs {
+		interest.FollowedAuthorIDs[id] = struct{}{}
+	}
+
+	// 用户点赞过的视频的作者
+	var likedIDs []int64
+	err = r.db.WithContext(ctx).Raw(
+		`SELECT DISTINCT v.user_id
+		 FROM video_likes AS l
+		 JOIN videos AS v ON v.id = l.video_id
+		 WHERE l.user_id = ?`, viewerID,
+	).Scan(&likedIDs).Error
+	if err != nil {
+		return interest, fmt.Errorf("读取用户%d点赞过的作者: %w", viewerID, err)
+	}
+	for _, id := range likedIDs {
+		interest.LikedAuthorIDs[id] = struct{}{}
+	}
+
+	// 用户评论过的视频的作者
+	var commentedIDs []int64
+	err = r.db.WithContext(ctx).Raw(
+		`SELECT DISTINCT v.user_id
+		 FROM comments AS c
+		 JOIN videos AS v ON v.id = c.video_id
+		 WHERE c.user_id = ?`, viewerID,
+	).Scan(&commentedIDs).Error
+	if err != nil {
+		return interest, fmt.Errorf("读取用户%d评论过的作者: %w", viewerID, err)
+	}
+	for _, id := range commentedIDs {
+		interest.CommentedAuthorIDs[id] = struct{}{}
+	}
+
+	return interest, nil
+}
+
 var (
 	_ domain.FollowingFeedRepository = (*FollowingFeedRepository)(nil)
 	_ domain.HotFeedStore            = (*HotFeedStore)(nil)
+	_ domain.RecommendFeedStore      = (*RecommendFeedStore)(nil)
 )
