@@ -56,6 +56,8 @@ func RegisterRoutes(rg *gin.RouterGroup, h *FeedHandler, auth gin.HandlerFunc) {
 	rg.GET("/hot", h.Hot)
 	// 关注流需要登录才能看
 	rg.GET("/following", auth, h.Following)
+	// 推荐流同样需要登录：兴趣信号依赖当前用户
+	rg.GET("/recommend", auth, h.Recommend)
 }
 
 // api部分
@@ -82,10 +84,10 @@ func (h *FeedHandler) Following(c *gin.Context) {
 		}
 		cursor = v
 	}
-	// 派生超时上下文 
+	// 派生超时上下文
 	ctx, cancel := context.WithTimeout(c.Request.Context(), feedRequestTimeout)
 	defer cancel()
-	// 获取分页数据 
+	// 获取分页数据
 	page, err := h.svc.Following(ctx, userID, cursor, limit)
 	if err != nil {
 		h.respondError(c, err)
@@ -121,4 +123,43 @@ func (h *FeedHandler) Hot(c *gin.Context) {
 	c.JSON(http.StatusOK, HotFeedResponse{Feed: responses})
 }
 
+// 3.获取可解释推荐流
+func (h *FeedHandler) Recommend(c *gin.Context) {
+	// 推荐信号和会话榜都属于当前登录用户
+	userID, ok := web.UserIDFrom(c)
+	if !ok {
+		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
+		return
+	}
 
+	limit, ok := parseLimit(c)
+	if !ok {
+		web.WriteError(c, http.StatusBadRequest, "分页大小不合法")
+		return
+	}
+
+	// 第一次请求不传cursor；后续把上一页返回的next_cursor原样带回来
+	cursor := c.Query("cursor")
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), feedRequestTimeout)
+	defer cancel()
+	page, err := h.svc.Recommend(ctx, userID, cursor, limit)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+
+	responses := make([]RecommendItemResponse, 0, len(page.Items))
+	for _, item := range page.Items {
+		responses = append(responses, RecommendItemResponse{
+			Video:   NewFeedVideoResponse(item.Video),
+			Score:   item.Score,
+			Reasons: item.Reasons,
+		})
+	}
+	c.JSON(http.StatusOK, RecommendFeedResponse{
+		Feed:       responses,
+		NextCursor: page.NextCursor,
+		HasMore:    page.HasMore,
+	})
+}

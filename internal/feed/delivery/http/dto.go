@@ -54,10 +54,26 @@ type FollowingFeedResponse struct {
 type HotFeedItemResponse struct {
 	Video FeedVideoResponse `json:"video"`
 	// 分数返回给前端，便于展示/排序
-	Score float64           `json:"score"`
+	Score float64 `json:"score"`
 }
 
 // Hot流整个榜单所有视频的响应
 type HotFeedResponse struct {
 	Feed []HotFeedItemResponse `json:"feed"`
+}
+
+// 推荐流单条响应。
+// Reasons返回这条视频命中的推荐信号，比如关注作者、点赞过作者、内容较新。
+type RecommendItemResponse struct {
+	Video   FeedVideoResponse `json:"video"`
+	Score   float64           `json:"score"`
+	Reasons []string          `json:"reasons"`
+}
+
+// 推荐流整页响应。
+// NextCursor承载推荐会话ID和偏移量；只要客户端持续传回它，就翻同一份不重复榜单。
+type RecommendFeedResponse struct {
+	Feed       []RecommendItemResponse `json:"feed"`
+	NextCursor string                  `json:"next_cursor"`
+	HasMore    bool                    `json:"has_more"`
 }
