@@ -3,9 +3,15 @@ package application
 import (
 	"MiniTube/internal/feed/domain"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -19,6 +25,14 @@ const (
 	hotCandidateLimit = 1000
 	// 最终的Hot榜坑位有50个
 	hotBoardSize = 50
+
+	// 推荐候选的时间窗口，比热榜宽一些，给旧内容一点进个人推荐池的机会
+	recommendWindowDays = 30
+	// 一次推荐会话最多预计算的候选视频数
+	recommendCandidateLimit = 1000
+	// 推荐流默认页大小和上限，跟关注流保持一致，减少客户端心智负担
+	defaultRecommendPageSize = 20
+	maxRecommendPageSize     = 50
 )
 
 type FeedService struct {
@@ -31,6 +45,12 @@ type FeedService struct {
 	hotStore domain.HotFeedStore
 	// 3.热榜接口，重建热榜和获取热榜视频
 	ranking domain.HotFeedRanking
+	// 下面三个是推荐流的：MySQL读取打包成一个Store；Redis浏览量和会话榜仍然分开
+	recommendStore  domain.RecommendFeedStore
+	recommendViews  domain.RecommendationViewCounter
+	recommendations domain.RecommendationSessionRanking
+	// 生成一次开屏推荐会话的ID；抽成函数方便测试固定ID
+	newSessionID func() (string, error)
 	// now 抽成函数是为了测试时固定时间，验证时间衰减。
 	now func() time.Time
 }
@@ -40,13 +60,20 @@ func NewFeedService(
 	hotStore domain.HotFeedStore,
 	ranking domain.HotFeedRanking,
 	views domain.HotViewCounter,
+	recommendStore domain.RecommendFeedStore,
+	recommendViews domain.RecommendationViewCounter,
+	recommendations domain.RecommendationSessionRanking,
 ) *FeedService {
 	return &FeedService{
-		following: following,
-		hotStore:  hotStore,
-		ranking:   ranking,
-		views:     views,
-		now:       time.Now,
+		following:       following,
+		hotStore:        hotStore,
+		ranking:         ranking,
+		views:           views,
+		recommendStore:  recommendStore,
+		recommendViews:  recommendViews,
+		recommendations: recommendations,
+		newSessionID:    newRecommendSessionID,
+		now:             time.Now,
 	}
 }
 
@@ -63,9 +90,9 @@ func normalizeFollowingLimit(limit int) int {
 
 // 关注流分页业务形状
 type FollowingPage struct {
-	Items []domain.FeedVideo
+	Items      []domain.FeedVideo
 	NextCursor int64
-	HasMore bool
+	HasMore    bool
 }
 
 // 关注流获取分页数据
@@ -129,7 +156,7 @@ func (s *FeedService) Hot(ctx context.Context) ([]domain.HotItem, error) {
 		if !ok {
 			continue
 		}
-	 	hotVideos = append(hotVideos, domain.HotItem{
+		hotVideos = append(hotVideos, domain.HotItem{
 			Video: feedVideo,
 			Score: entry.Score,
 		})
@@ -156,7 +183,7 @@ func (s *FeedService) RefreshHot(ctx context.Context) error {
 		return fmt.Errorf("读取候选视频的浏览量: %w", err)
 	}
 	// 现在手上有了HotCandidateStats（内部有视频id，点赞量和评论量） + 浏览量
-	// 结合三种社交行为算分，将HotCandidateStats进一步打包为HotRankingEntry形状
+	// 结合浏览量/点赞/评论算分，将HotCandidateStats进一步打包为HotRankingEntry形状
 	now := s.now()
 	entries := make([]domain.HotRankingEntry, 0, len(candidates))
 	for _, candidate := range candidates {
@@ -190,6 +217,193 @@ func (s *FeedService) RefreshHot(ctx context.Context) error {
 	return nil
 }
 
+// 推荐流分页的业务形状。
+// cursor不是视频ID，而是“一次推荐会话ID + 当前偏移量”打包后的不透明字符串。
+type RecommendPage struct {
+	Items      []domain.RecommendationItem
+	NextCursor string
+	HasMore    bool
+}
+
+// 规范推荐流页大小，规则和关注流一致。
+func normalizeRecommendLimit(limit int) int {
+	if limit <= 0 {
+		return defaultRecommendPageSize
+	}
+	if limit > maxRecommendPageSize {
+		return maxRecommendPageSize
+	}
+	return limit
+}
+
+// 用密码学随机数生成会话ID。
+// 它只用作Redis Key的一部分，不承载权限信息，但不可预测可以避免用户互相翻别人的会话。
+func newRecommendSessionID() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("生成推荐会话随机数: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+// 把推荐游标编码成base64字符串，客户端不需要理解里面的sessionID和offset。
+func encodeRecommendCursor(sessionID string, offset int64) (string, error) {
+	raw := sessionID + ":" + strconv.FormatInt(offset, 10)
+	return base64.RawURLEncoding.EncodeToString([]byte(raw)), nil
+}
+
+// 解码并校验推荐游标。
+// sessionID固定为32位十六进制字符，避免奇怪的字符串进入Redis Key。
+func decodeRecommendCursor(cursor string) (string, int64, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return "", 0, fmt.Errorf("解码推荐cursor: %w", domain.ErrInvalidCursor)
+	}
+	parts := strings.SplitN(string(raw), ":", 2)
+	if len(parts) != 2 || len(parts[0]) != 32 {
+		return "", 0, fmt.Errorf("推荐cursor格式不合法: %w", domain.ErrInvalidCursor)
+	}
+	if _, err := hex.DecodeString(parts[0]); err != nil {
+		return "", 0, fmt.Errorf("推荐会话ID不合法: %w", domain.ErrInvalidCursor)
+	}
+	offset, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || offset < 0 {
+		return "", 0, fmt.Errorf("推荐cursor偏移量不合法: %w", domain.ErrInvalidCursor)
+	}
+	return parts[0], offset, nil
+}
+
+// buildRecommendations构建一次完整的个人推荐候选榜。
+// 打分只发生在第一次请求；结果交给Redis保存，保证翻页时顺序和推荐理由都稳定。
+func (s *FeedService) buildRecommendations(ctx context.Context, viewerID int64) ([]domain.RecommendationEntry, error) {
+	since := s.now().Add(-recommendWindowDays * 24 * time.Hour)
+	candidates, err := s.recommendStore.RecentPublished(ctx, since, recommendCandidateLimit)
+	if err != nil {
+		return nil, fmt.Errorf("获取推荐候选视频: %w", err)
+	}
+
+	ids := make([]int64, 0, len(candidates))
+	for _, candidate := range candidates {
+		ids = append(ids, candidate.VideoID)
+	}
+	views, err := s.recommendViews.ViewCounts(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("读取推荐候选视频浏览量: %w", err)
+	}
+	interest, err := s.recommendStore.ViewerInterest(ctx, viewerID)
+	if err != nil {
+		return nil, fmt.Errorf("读取用户%d的兴趣信号: %w", viewerID, err)
+	}
+
+	entries := make([]domain.RecommendationEntry, 0, len(candidates))
+	for _, candidate := range candidates {
+		// 推荐流不给用户推自己的作品，避免开屏看到自己刚上传的内容。
+		if candidate.UserID == viewerID {
+			continue
+		}
+		entries = append(entries, domain.RecommendScore(
+			candidate,
+			views[candidate.VideoID],
+			interest,
+			s.now(),
+		))
+	}
+
+	// 分数高的在前；同分时新视频（ID更大）在前，保证排序完全确定。
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].Score != entries[j].Score {
+			return entries[i].Score > entries[j].Score
+		}
+		return entries[i].VideoID > entries[j].VideoID
+	})
+	return entries, nil
+}
+
+// Recommend返回一页可解释推荐流。
+// 第一次不传cursor：先算分并固定一份个人榜单，再返回第一页；
+// 后续传cursor：不再重算分，直接在同一份榜单上按偏移量往后翻。
+func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string, limit int) (*RecommendPage, error) {
+	limit = normalizeRecommendLimit(limit)
+
+	var sessionID string
+	var offset int64
+	if cursor == "" {
+		// 新会话：先用当前时间窗口做候选池，再按用户行为打分。
+		id, err := s.newSessionID()
+		if err != nil {
+			return nil, fmt.Errorf("生成推荐会话ID: %w", err)
+		}
+		sessionID = id
+		entries, err := s.buildRecommendations(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		// 没有候选时直接返回空页；不要调用Page，否则空会话会被误判成无效cursor。
+		if len(entries) == 0 {
+			return &RecommendPage{}, nil
+		}
+		// Reset后榜单内容固定；后续翻页只读这份结果，顺序不会变化。
+		if err := s.recommendations.Reset(ctx, userID, sessionID, entries); err != nil {
+			return nil, fmt.Errorf("保存推荐会话: %w", err)
+		}
+	} else {
+		// 旧会话：从cursor中拆出会话和位置，继续读同一份ZSet。
+		id, parsedOffset, err := decodeRecommendCursor(cursor)
+		if err != nil {
+			return nil, err
+		}
+		sessionID = id
+		offset = parsedOffset
+		// offset和limit相加前先挡掉溢出值，避免后面变成负数。
+		if offset > math.MaxInt64-int64(limit) {
+			return nil, fmt.Errorf("推荐cursor偏移量过大: %w", domain.ErrInvalidCursor)
+		}
+	}
+
+	entries, hasMore, err := s.recommendations.Page(ctx, userID, sessionID, offset, limit)
+	if err != nil {
+		return nil, fmt.Errorf("读取推荐会话分页: %w", err)
+	}
+
+	// 榜单里只有视频ID，批量回源一次，避免每条视频都查数据库。
+	ids := make([]int64, 0, len(entries))
+	for _, entry := range entries {
+		ids = append(ids, entry.VideoID)
+	}
+	videos, err := s.recommendStore.VideosByIDs(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("推荐流按视频ID回源: %w", err)
+	}
+	byID := make(map[int64]domain.FeedVideo, len(videos))
+	for _, video := range videos {
+		byID[video.ID] = video
+	}
+
+	items := make([]domain.RecommendationItem, 0, len(entries))
+	for _, entry := range entries {
+		video, ok := byID[entry.VideoID]
+		if !ok {
+			// 视频可能刚好被删除；这一页少一条即可，会话内其他视频仍然保持稳定。
+			continue
+		}
+		items = append(items, domain.RecommendationItem{
+			Video:   video,
+			Score:   entry.Score,
+			Reasons: entry.Reasons,
+		})
+	}
+
+	page := &RecommendPage{Items: items, HasMore: hasMore}
+	if len(items) > 0 {
+		next, err := encodeRecommendCursor(sessionID, offset+int64(limit))
+		if err != nil {
+			return nil, fmt.Errorf("生成推荐cursor: %w", err)
+		}
+		page.NextCursor = next
+	}
+	return page, nil
+}
+
 // 启动一个线程去做热榜定时刷新，由main函数在启动时调用，
 func StartHotFeedRefresh(ctx context.Context, svc *FeedService, interval time.Duration, log *slog.Logger) {
 	go func() {
@@ -201,13 +415,13 @@ func StartHotFeedRefresh(ctx context.Context, svc *FeedService, interval time.Du
 		ticker := time.NewTicker(interval)
 		// 线程退出时关闭定时器
 		defer ticker.Stop()
-		// 无限循环监听两种情况 
+		// 无限循环监听两种情况
 		for {
 			select {
-			// 1.主函数退出了，由主函数传入的上下文取消了，跟着主函数一起退出 
+			// 1.主函数退出了，由主函数传入的上下文取消了，跟着主函数一起退出
 			case <-ctx.Done():
 				return
-			// 2.监听定时器那个定时chan，能拿到值就说明刷新间隔到了，于是尝试刷新 
+			// 2.监听定时器那个定时chan，能拿到值就说明刷新间隔到了，于是尝试刷新
 			case <-ticker.C:
 				// 刷榜失败不影响用户读旧榜，记录日志，等下个周期再试
 				if err := svc.RefreshHot(ctx); err != nil {
