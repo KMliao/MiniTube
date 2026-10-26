@@ -116,6 +116,11 @@ func main() {
 	hotStore := feedinfra.NewHotFeedStore(db)
 	ranking := feedinfra.NewRedisHotFeedRanking(rdb)
 	views := feedinfra.NewRedisHotViewCounter(rdb)
+	// 推荐流还需要读取MySQL候选/信号，读取Redis浏览量，并维护个人推荐会话榜。
+	// 这些infra换成Recommend自己的类型；当前数据口径一致，但不复用Hot的实例。
+	recommendStore := feedinfra.NewRecommendFeedStore(db)
+	recommendViews := feedinfra.NewRedisRecommendViewCounter(rdb)
+	recommendFeed := feedinfra.NewRedisRecommendationFeed(rdb)
 	storageRepo := videoinfra.NewS3ObjectStorage(s3Client, cfg.Storage.Bucket)
 	videoCache := videoinfra.NewRedisVideoCache(rdb, cfg.Cache.VideoTTL, cfg.Cache.NotFoundTTL)
 	viewCounter := videoinfra.NewRedisViewCounter(rdb)
@@ -124,7 +129,7 @@ func main() {
 	// 在初始化社交行为application前先新建一个跨业务gate
 	gate := serviceGate{videos: videoRepo, users: userRepo}
 	interactionSvc := interactionapp.NewInteractionService(interactionRepo, gate)
-	feedSvc := feedapp.NewFeedService(followingRepo, hotStore, ranking, views)
+	feedSvc := feedapp.NewFeedService(followingRepo, hotStore, ranking, views, recommendStore, recommendViews, recommendFeed)
 	userHandler := userhttp.NewUserHandler(userSvc)
 	videoHandler := videohttp.NewVideoHandler(videoSvc)
 	interactionHandler := interactionhttp.NewInteractionHandler(interactionSvc)
