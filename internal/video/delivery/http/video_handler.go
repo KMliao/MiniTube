@@ -315,6 +315,7 @@ func (h *VideoHandler) CompleteUpload(c *gin.Context) {
 	video, err := h.svc.CompleteUpload(ctx, userID, videoID, req.PartNumbers)
 	if err != nil {
 		h.respondError(c, err)
+		return
 	}
 	// 返回最新的video视图
 	c.JSON(http.StatusOK, NewVideoResponse(video))
