@@ -5,10 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"golang.org/x/sync/singleflight"
 	"log/slog"
 	"sort"
 	"time"
-	"golang.org/x/sync/singleflight"
 )
 
 type VideoService struct {
@@ -19,7 +19,7 @@ type VideoService struct {
 	// M05新增一个转码任务发布者对象
 	jobs domain.TranscodeJobPublisher
 	// M06新增三个成员：singleflight合并api请求/cache视频缓存/视频浏览量统计
-	sf singleflight.Group
+	sf    singleflight.Group
 	cache domain.VideoDetailCache
 	views domain.ViewCounter
 }
@@ -509,12 +509,15 @@ func (s *VideoService) GetPlayURL(ctx context.Context, videoID int64) (*Playback
 	if err != nil {
 		return nil, domain.ErrVideoNotFound
 	}
-	// 不是uploaded状态 或者 对象存储Key为空 的视频不能播放
-	// M05下更新为判断是否是可播状态，而不只是uploaded
-	if !domain.IsPublished(video.Status) || video.ObjectKey == "" {
+	// ready且有转码产物时优先播放rendition；没有产物（例如旧数据）回退源对象。
+	playbackKey := video.ObjectKey
+	if video.Status == domain.StatusReady && video.RenditionObjectKey != "" {
+		playbackKey = video.RenditionObjectKey
+	}
+	if !domain.IsPublished(video.Status) || playbackKey == "" {
 		return nil, domain.ErrVideoNotPlayable
 	}
-	url, err := s.storage.PresignGet(ctx, video.ObjectKey, s.presignTTL)
+	url, err := s.storage.PresignGet(ctx, playbackKey, s.presignTTL)
 	if err != nil {
 		return nil, fmt.Errorf("签发临时播放URL: %w", err)
 	}
