@@ -56,7 +56,7 @@ func (r *VideoRepository) List(ctx context.Context, cursor int64, limit int) ([]
 	q := r.db.WithContext(ctx).Order("id DESC").Where("status IN ?", domain.PublishedStatuses).Limit(limit + 1)
 	// 如果不是第一页就筛掉之前看过的记录
 	if cursor != 0 {
-		q.Where("id < ?", cursor)
+		q = q.Where("id < ?", cursor)
 	}
 	// 执行查询
 	if err := q.Find(&videos).Error; err != nil {
