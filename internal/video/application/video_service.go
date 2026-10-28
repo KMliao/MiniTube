@@ -5,10 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"golang.org/x/sync/singleflight"
 	"log/slog"
 	"sort"
 	"time"
-	"golang.org/x/sync/singleflight"
 )
 
 type VideoService struct {
@@ -18,13 +18,13 @@ type VideoService struct {
 	presignTTL time.Duration
 	// M05新增一个转码任务发布者对象
 	jobs domain.TranscodeJobPublisher
-	// M06新增三个成员：singleflight合并api请求/cache视频缓存/hot视频热榜
-	sf singleflight.Group
+	// M06新增三个成员：singleflight合并api请求/cache视频缓存/视频浏览量统计
+	sf    singleflight.Group
 	cache domain.VideoDetailCache
-	hot domain.HotVideoIndex
+	views domain.ViewCounter
 }
 
-func NewVideoService(repo domain.VideoRepository, storage domain.ObjectStorage, presignTTL time.Duration, jobs domain.TranscodeJobPublisher, cache domain.VideoDetailCache, hot domain.HotVideoIndex) *VideoService {
+func NewVideoService(repo domain.VideoRepository, storage domain.ObjectStorage, presignTTL time.Duration, jobs domain.TranscodeJobPublisher, cache domain.VideoDetailCache, views domain.ViewCounter) *VideoService {
 	// 做一下临时有效时间的校验
 	if presignTTL <= 0 {
 		presignTTL = time.Minute * 15
@@ -36,10 +36,10 @@ func NewVideoService(repo domain.VideoRepository, storage domain.ObjectStorage, 
 		presignTTL: presignTTL,
 		// 注入转码任务发布者
 		jobs: jobs,
-		// 注入视频缓存和视频热榜
+		// 注入视频缓存和视频浏览量
 		// singleflight不用注入，零值就可以用了
 		cache: cache,
-		hot: hot,
+		views: views,
 	}
 }
 
@@ -100,8 +100,7 @@ func (s *VideoService) Get(ctx context.Context, id int64) (*domain.Video, error)
 		// 作用是防缓存穿透，恶意扫描不存在的id不会穿透到数据库
 		return nil, domain.ErrVideoNotFound
 	case err == nil:
-		// 正常命中缓存，返回缓存并给视频浏览量+1
-		s.countView(ctx, id)
+		// 正常命中缓存，返回缓存但不增加浏览量，只有签发播放URL时增加浏览量
 		return cached, nil
 	default:
 		slog.Warn("视频缓存读取失败", "video_id", id, "error", err)
@@ -152,48 +151,14 @@ func (s *VideoService) Get(ctx context.Context, id int64) (*domain.Video, error)
 		// 成功路径一定是视频，不ok不可能出现，按404兜底
 		return nil, domain.ErrVideoNotFound
 	}
-	// 浏览量+1
-	s.countView(ctx, video.ID)
 	return video, nil
 }
 
-// 热门统计的写入点，每次公开详情浏览 +1，一个小工具函数，在Get中被使用
+// 浏览量的写入点，每次申请临时播放URL完成就浏览 +1，一个小工具函数，在Get中被使用
 func (s *VideoService) countView(ctx context.Context, id int64) {
-	if err := s.hot.IncrView(ctx, id); err != nil {
+	if err := s.views.IncrView(ctx, id); err != nil {
 		slog.Warn("增加浏览量失败", "video_id", id, "error", err)
 	}
-}
-
-// 返回浏览量最高的 n 个视频, 注意返回值的样子哦
-func (s *VideoService) HotVideos(ctx context.Context, n int) ([]*domain.Video, error) {
-	// n的兜底，默认10个最多50个
-	if n <= 0 {
-		n = 10
-	}
-	if n > 50 {
-		n = 50
-	}
-	// 拿topN个id
-	ids, err := s.hot.Top(ctx, n)
-	if err != nil {
-		// 榜单读失败返回空榜单而不是500，允许失败
-		slog.Warn("读取视频热榜失败", "error", err)
-		return []*domain.Video{}, nil
-	}
-	// 循环访问数据库拿视频
-	out := make([]*domain.Video, 0, len(ids))
-	for _, id := range ids {
-		video, err := s.repo.FindByID(ctx, id)
-		if err != nil {
-			continue // 视频可能已被删除/下架，榜单跳过，不报错
-		}
-		if !domain.IsPublished(video.Status) {
-			// 不是发布状态的视频不对外展示
-			continue
-		}
-		out = append(out, video)
-	}
-	return out, nil
 }
 
 // 获取一页的视频数据（这里是上面定义的页大小限制发挥作用的地方）
@@ -543,15 +508,20 @@ func (s *VideoService) GetPlayURL(ctx context.Context, videoID int64) (*Playback
 	if err != nil {
 		return nil, domain.ErrVideoNotFound
 	}
-	// 不是uploaded状态 或者 对象存储Key为空 的视频不能播放
-	// M05下更新为判断是否是可播状态，而不只是uploaded
-	if !domain.IsPublished(video.Status) || video.ObjectKey == "" {
+	// ready且有转码产物时优先播放rendition；没有产物（例如旧数据）回退源对象。
+	playbackKey := video.ObjectKey
+	if video.Status == domain.StatusReady && video.RenditionObjectKey != "" {
+		playbackKey = video.RenditionObjectKey
+	}
+	if !domain.IsPublished(video.Status) || playbackKey == "" {
 		return nil, domain.ErrVideoNotPlayable
 	}
-	url, err := s.storage.PresignGet(ctx, video.ObjectKey, s.presignTTL)
+	url, err := s.storage.PresignGet(ctx, playbackKey, s.presignTTL)
 	if err != nil {
 		return nil, fmt.Errorf("签发临时播放URL: %w", err)
 	}
+	// 浏览量+1
+	s.countView(ctx, video.ID)
 	return &PlaybackURL{
 		URL:       url,
 		ExpiresAt: time.Now().UTC().Add(s.presignTTL),

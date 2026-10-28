@@ -93,6 +93,12 @@ type RateLimitConfig struct {
 	PerMinute int `mapstructure:"per_minute"`
 }
 
+// Feed流相关配置，主要是榜单重建时间
+type FeedConfig struct {
+	// 热榜 ZSet 的定时重建周期
+	RefreshInterval time.Duration `mapstructure:"refresh_interval"`
+}
+
 // 总config结构体定义，汇总上面的全部
 type Config struct {
 	// 这里也要写注解，别漏了，对应最外层的标签
@@ -105,6 +111,7 @@ type Config struct {
 	Redis RedisConfig `mapstructure:"redis"`
 	Cache CacheConfig `mapstructure:"cache"`
 	RateLimit RateLimitConfig `mapstructure:"ratelimit"`
+	Feed FeedConfig `mapstructure:"feed"`
 }
 
 // 对外提供调用viper读取配置的方法，返回配置结构体（指针指针！！） + 错误
@@ -156,6 +163,8 @@ func Load() (*Config, error) {
 	v.SetDefault("cache.video_ttl", "10m")
 	v.SetDefault("cache.not_found_ttl", "30s")
 	v.SetDefault("ratelimit.per_minute", 120)
+	// 添加上Feed相关配置
+	v.SetDefault("feed.refresh_interval", "1m")
 
 	// 加载环境变量（配置和环境变量谁先谁后无所谓，只要注册了就会被环境变量覆盖）
 	// 固定操作，把配置键里的 "." 替换成 "_"，然后加载环境变量

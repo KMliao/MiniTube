@@ -5,6 +5,7 @@ import (
 	userhttp "MiniTube/internal/user/delivery/http"
 	videohttp "MiniTube/internal/video/delivery/http"
 	interactionhttp "MiniTube/internal/interaction/delivery/http"
+	feedhttp "MiniTube/internal/feed/delivery/http"
 	"net/http"
 	"github.com/gin-gonic/gin"
 )
@@ -12,7 +13,13 @@ import (
 // 路由初始化部分并返回一个*gin.Engine的路由对象，这里没有什么错误要抛出
 
 // 依赖全部通过参数注入,router 只负责插线，不负责构造任何 handler/中间件
-func New(userHandler *userhttp.UserHandler, videoHandler *videohttp.VideoHandler, interactionHandler *interactionhttp.InteractionHandler, auth gin.HandlerFunc, ratelimit gin.HandlerFunc) *gin.Engine {
+func New(
+	userHandler *userhttp.UserHandler, 
+	videoHandler *videohttp.VideoHandler, 
+	interactionHandler *interactionhttp.InteractionHandler, 
+	feedHandler *feedhttp.FeedHandler,
+	auth gin.HandlerFunc, 
+	ratelimit gin.HandlerFunc,) *gin.Engine {
 	// 使用New()得到一个完全干净的路由对象，自己配置中间件
 	// Default()是 New + Logger + Recovery的组合
 	r := gin.New()
@@ -32,10 +39,13 @@ func New(userHandler *userhttp.UserHandler, videoHandler *videohttp.VideoHandler
 	// 在版本号基础上按功能继续分
 	users := v1.Group("/users")
 	videos := v1.Group("/videos")
+	feed := v1.Group("/feed")
 	// 调用业务领域中提供的方法挂载函数
 	userhttp.RegisteredRoutes(users, userHandler, auth)
 	videohttp.RegisteredRoutes(videos, videoHandler, auth)
 	// 社交行为路由不用分组，因为前缀涉及视频和用户
 	interactionhttp.RegisteredRoutes(v1, interactionHandler, auth)
+	// feed流注册关注流和Hot流的路径
+	feedhttp.RegisterRoutes(feed, feedHandler, auth)
 	return r
 }
