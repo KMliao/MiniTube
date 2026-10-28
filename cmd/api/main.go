@@ -130,6 +130,10 @@ func main() {
 	gate := serviceGate{videos: videoRepo, users: userRepo}
 	interactionSvc := interactionapp.NewInteractionService(interactionRepo, gate)
 	feedSvc := feedapp.NewFeedService(followingRepo, hotStore, ranking, views, recommendStore, recommendViews, recommendFeed)
+	// 下面三行启动热榜定时刷新
+	ctx, cancelHotRefresh := context.WithCancel(context.Background())
+	defer cancelHotRefresh()
+	feedapp.StartHotFeedRefresh(ctx, feedSvc, cfg.Feed.RefreshInterval, log)
 	userHandler := userhttp.NewUserHandler(userSvc)
 	videoHandler := videohttp.NewVideoHandler(videoSvc)
 	interactionHandler := interactionhttp.NewInteractionHandler(interactionSvc)
