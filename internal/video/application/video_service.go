@@ -16,15 +16,13 @@ type VideoService struct {
 	// M04新增对象存储和临时URL有效时间
 	storage    domain.ObjectStorage
 	presignTTL time.Duration
-	// M05新增一个转码任务发布者对象
-	jobs domain.TranscodeJobPublisher
 	// M06新增三个成员：singleflight合并api请求/cache视频缓存/视频浏览量统计
 	sf    singleflight.Group
 	cache domain.VideoDetailCache
 	views domain.ViewCounter
 }
 
-func NewVideoService(repo domain.VideoRepository, storage domain.ObjectStorage, presignTTL time.Duration, jobs domain.TranscodeJobPublisher, cache domain.VideoDetailCache, views domain.ViewCounter) *VideoService {
+func NewVideoService(repo domain.VideoRepository, storage domain.ObjectStorage, presignTTL time.Duration, cache domain.VideoDetailCache, views domain.ViewCounter) *VideoService {
 	// 做一下临时有效时间的校验
 	if presignTTL <= 0 {
 		presignTTL = time.Minute * 15
@@ -34,8 +32,6 @@ func NewVideoService(repo domain.VideoRepository, storage domain.ObjectStorage, 
 		// 注入对象存储和临时有效时间
 		storage:    storage,
 		presignTTL: presignTTL,
-		// 注入转码任务发布者
-		jobs: jobs,
 		// 注入视频缓存和视频浏览量
 		// singleflight不用注入，零值就可以用了
 		cache: cache,
@@ -455,22 +451,17 @@ func (s *VideoService) CompleteUpload(ctx context.Context, userID, videoID int64
 		}
 		return nil, fmt.Errorf("确认最终文件: %w", err)
 	}
-	// 推进视频状态到uploaded并立刻入库
+	// 视频状态和转码任务必须作为一个数据库事务提交。
 	video.Status = domain.StatusUploaded
-	if err := s.repo.Save(ctx, video); err != nil {
-		return nil, fmt.Errorf("更新视频: %w", err)
-	}
-	// 组装一个发布任务
+	// 组装一个转码任务；事务成功后由outbox dispatcher负责投递。
 	job := domain.TranscodeJob{
 		// 用上之前提前生成的转码任务ID
 		EventID:   eventID,
 		VideoID:   videoID,
 		SourceKey: video.ObjectKey,
 	}
-	// 发布任务
-	if err := s.jobs.PublishTranscodeJob(ctx, job); err != nil {
-		// 有错误，只记录日志，不能抛错误，不然客户端会以为上传失败了
-		slog.Error("发布转码任务失败，视频停留在uploaded", "video_id", video.ID, "event_id", eventID, "error", err)
+	if err := s.repo.SaveAndEnqueueTranscode(ctx, video, job); err != nil {
+		return nil, fmt.Errorf("保存已上传视频并写入转码outbox: %w", err)
 	}
 	return video, nil
 }

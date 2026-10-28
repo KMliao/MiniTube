@@ -50,5 +50,7 @@ type VideoRepository interface {
 	FindByID(ctx context.Context, id int64) (*Video, error)
 	List(ctx context.Context, cursor int64, limit int) ([]Video, error)
 	Save(ctx context.Context, video *Video) error
+	// SaveAndEnqueueTranscode 原子地保存视频状态并写入转码outbox事件。
+	SaveAndEnqueueTranscode(ctx context.Context, video *Video, job TranscodeJob) error
 	Delete(ctx context.Context, id int64) error
 }

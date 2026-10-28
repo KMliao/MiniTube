@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // 媒体处理的三种状态
@@ -55,6 +56,34 @@ type TranscodeJob struct {
 	SourceKey string
 }
 
+// TranscodeOutboxEvent 表示 transcode_outbox 表中的一行，对应一条需要投递的转码事件。
+// 状态由 PublishedAt、Attempts、AvailableAt 和 LastError 共同表达：
+//   - 尚未投递：PublishedAt 为空且 Attempts 为 0；AvailableAt 是首次允许投递的时间。
+//   - 已投递：PublishedAt 非空，表示 RabbitMQ 已确认接收，字段记录确认后的时间。
+//   - 失败等待重试：PublishedAt 为空且 Attempts 大于 0；LastError 保存最近一次错误，
+//     AvailableAt 是下次允许投递的时间。在该时间到达前，dispatcher 不会选中这条记录。
+type TranscodeOutboxEvent struct {
+	// ID 是数据库自增主键，用于稳定排序；业务侧应使用 EventID 标识事件。
+	ID int64 `gorm:"column:id;primaryKey;autoIncrement"`
+	// EventID 是 outbox 事件的唯一标识，也会随转码任务发送给 Worker。
+	EventID string `gorm:"column:event_id;size:32;not null"`
+	// VideoID 和 SourceKey 指明本事件要处理的视频及其源对象。
+	VideoID   int64  `gorm:"column:video_id;not null"`
+	SourceKey string `gorm:"column:source_key;size:255;not null"`
+	// Attempts 记录已记入数据库的发布失败次数；新建事件时为 0。
+	Attempts int `gorm:"column:attempts;not null"`
+	// AvailableAt 是首次投递时间或失败后安排的下一次重试时间。
+	AvailableAt time.Time `gorm:"column:available_at;not null"`
+	// PublishedAt 为空代表尚未成功投递；非空代表 RabbitMQ 已确认接收。
+	PublishedAt *time.Time `gorm:"column:published_at"`
+	// LastError 保存最近一次发布失败原因；发布成功后清空。
+	LastError string `gorm:"column:last_error;size:1024;not null"`
+	// CreatedAt 记录这条 outbox 事件首次写入数据库的时间。
+	CreatedAt time.Time `gorm:"column:created_at;not null"`
+}
+
+func (TranscodeOutboxEvent) TableName() string { return "transcode_outbox" }
+
 // 生成唯一转码任务ID的方法，依然是128bit随机字符串
 func NewEventID() (string, error) {
 	buf := make([]byte, 16)
@@ -67,6 +96,21 @@ func NewEventID() (string, error) {
 // 转码任务生产者接口
 type TranscodeJobPublisher interface {
 	PublishTranscodeJob(ctx context.Context, job TranscodeJob) error
+}
+
+// TranscodeOutboxRepository 定义后台投递器读写 outbox 所需的仓储能力。
+// 实现方负责持久化事件及状态；视频状态与事件的原子创建由同一数据库事务保证。
+// 当前按单 API 实例设计，由唯一的后台投递器顺序读取和更新事件。
+type TranscodeOutboxRepository interface {
+	// ListPending 返回尚未成功投递且 AvailableAt 已到期的事件，最多返回 limit 条并按写入顺序排列。
+	// limit 是返回条数上限；实现方可为非正数提供默认值。若当前没有到期事件，返回空切片。
+	ListPending(ctx context.Context, limit int) ([]TranscodeOutboxEvent, error)
+	// MarkPublished 将 eventID 对应的事件标记为已投递，并清除最近一次错误。
+	// 调用方只能在 RabbitMQ 确认成功后调用；重复处理已标记事件不应将其恢复为待投递状态。
+	MarkPublished(ctx context.Context, eventID string) error
+	// ScheduleRetry 记录一次发布失败：增加失败次数、保存 lastError，并将 AvailableAt 设为 retryAt。
+	// 事件仍保持未投递状态，到达 retryAt 后可再次由 ListPending 取出。
+	ScheduleRetry(ctx context.Context, eventID string, retryAt time.Time, lastError string) error
 }
 
 // 转码任务承担者接口

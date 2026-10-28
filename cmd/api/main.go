@@ -7,6 +7,12 @@ import (
 	"MiniTube/internal/platform/logger"
 	"MiniTube/internal/platform/mq"
 	// 改一下名防止撞车redis包
+	feedapp "MiniTube/internal/feed/application"
+	feedhttp "MiniTube/internal/feed/delivery/http"
+	feedinfra "MiniTube/internal/feed/infrastructure"
+	interactionapp "MiniTube/internal/interaction/application"
+	interactionhttp "MiniTube/internal/interaction/delivery/http"
+	interactioninfra "MiniTube/internal/interaction/infrastructure"
 	redisplatform "MiniTube/internal/platform/redis"
 	"MiniTube/internal/platform/s3"
 	"MiniTube/internal/platform/token"
@@ -18,12 +24,6 @@ import (
 	videoapp "MiniTube/internal/video/application"
 	videohttp "MiniTube/internal/video/delivery/http"
 	videoinfra "MiniTube/internal/video/infrastructure"
-	interactionhttp "MiniTube/internal/interaction/delivery/http"
-	interactionapp "MiniTube/internal/interaction/application"
-	interactioninfra "MiniTube/internal/interaction/infrastructure"
-	feedapp "MiniTube/internal/feed/application"
-	feedhttp "MiniTube/internal/feed/delivery/http"
-	feedinfra "MiniTube/internal/feed/infrastructure"
 	"context"
 	"errors"
 	"log/slog"
@@ -33,6 +33,8 @@ import (
 	"syscall"
 	"time"
 )
+
+const outboxShutdownTimeout = 5 * time.Second
 
 // 主函数部分
 // 负责 读取配置 + 建日志器 +  连接数据库 + 启动HTTP服务 + 等待退出信号 + 优雅退出
@@ -125,15 +127,18 @@ func main() {
 	videoCache := videoinfra.NewRedisVideoCache(rdb, cfg.Cache.VideoTTL, cfg.Cache.NotFoundTTL)
 	viewCounter := videoinfra.NewRedisViewCounter(rdb)
 	userSvc := userapp.NewUserService(userRepo, tokenManager)
-	videoSvc := videoapp.NewVideoService(videoRepo, storageRepo, cfg.Storage.PresignTTL, jobPublisher, videoCache, viewCounter)
+	videoSvc := videoapp.NewVideoService(videoRepo, storageRepo, cfg.Storage.PresignTTL, videoCache, viewCounter)
 	// 在初始化社交行为application前先新建一个跨业务gate
 	gate := serviceGate{videos: videoRepo, users: userRepo}
 	interactionSvc := interactionapp.NewInteractionService(interactionRepo, gate)
 	feedSvc := feedapp.NewFeedService(followingRepo, hotStore, ranking, views, recommendStore, recommendViews, recommendFeed)
-	// 下面三行启动热榜定时刷新
-	ctx, cancelHotRefresh := context.WithCancel(context.Background())
-	defer cancelHotRefresh()
-	feedapp.StartHotFeedRefresh(ctx, feedSvc, cfg.Feed.RefreshInterval, log)
+	// 启动热榜定时刷新和转码任务outbox
+	backgroundCtx, cancelBackground := context.WithCancel(context.Background())
+	defer cancelBackground()
+	feedapp.StartHotFeedRefresh(backgroundCtx, feedSvc, cfg.Feed.RefreshInterval, log)
+	// Outbox是转码任务的可靠投递来源；启动时先补发积压事件，再按周期继续扫描。
+	outboxDispatcher := videoapp.NewTranscodeOutboxDispatcher(videoRepo, jobPublisher)
+	outboxDone := outboxDispatcher.Run(backgroundCtx)
 	userHandler := userhttp.NewUserHandler(userSvc)
 	videoHandler := videohttp.NewVideoHandler(videoSvc)
 	interactionHandler := interactionhttp.NewInteractionHandler(interactionSvc)
@@ -143,7 +148,7 @@ func main() {
 
 	// 第四步：启动HTTP服务, 不直接 r.Run() 启动，而是自己定义httpserver，这样可以设置超时
 	// 参数中传入路由需要的Handler和中间件
-	r := router.New(userHandler, videoHandler, interactionHandler, feedHandler,authMW, ratelimit)
+	r := router.New(userHandler, videoHandler, interactionHandler, feedHandler, authMW, ratelimit)
 	server := &http.Server{
 		// 注意这里的Addr要传入端口，不是ip(阴不阴啊还要自己补个“:”在前面)
 		Addr: ":" + cfg.App.Port,
@@ -182,6 +187,15 @@ func main() {
 	if err := server.Shutdown(ctx); err != nil {
 		// 说明10s后还有请求没处理完，丢掉它们
 		log.Error("优雅退出失败", "error", err)
+	}
+	// 先取消共享后台上下文，让 outbox 和热榜刷新循环停止；等待 outbox 退出后再关闭它使用的连接。
+	cancelBackground()
+	// context 取消通常会让数据库和 RabbitMQ 操作及时返回；额外设等待上限，避免底层调用失去响应时卡住关机。
+	select {
+	case <-outboxDone:
+		// dispatcher 已停止，可以安全地执行下面注册的数据库和 RabbitMQ 清理。
+	case <-time.After(outboxShutdownTimeout):
+		log.Warn("等待转码outbox dispatcher退出超时，继续关闭API", "timeout", outboxShutdownTimeout)
 	}
 
 	log.Info("api服务关闭")

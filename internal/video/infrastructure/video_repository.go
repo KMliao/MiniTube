@@ -76,12 +76,24 @@ func (r *VideoRepository) List(ctx context.Context, cursor int64, limit int) ([]
 
 // 更新视频的方法
 func (r *VideoRepository) Save(ctx context.Context, video *domain.Video) error {
+	if err := updateVideo(ctx, r.db, video); err != nil {
+		return err
+	}
+	// 下面有个updateVideo方法，是原本的乐观锁更新+内存副本版本号++中拆出去的乐观锁更新
+	// 主要是为了outbox投递信息改视频状态时，如果事务回滚，不要影响到内存副本中版本号的正确性
+	video.Version++
+	return nil
+}
+
+// updateVideo执行带乐观锁的视频更新，但不修改内存副本中的版本号。
+// 事务写入outbox时也复用它，只有整个事务提交成功后才递增内存版本。
+func updateVideo(ctx context.Context, db *gorm.DB, video *domain.Video) error {
 	// 乐观锁（读多写少的情况）
 	// 乐观锁是一个“流程”，精髓在于检查version和更新数据都在一条sql语句中，数据库引擎确保了它的原子性
 	// 我们从RowsAffcted中可以判断更新是否成功
 	// 若是0行受到影响，说明version被其他线程改过了，那么就让客户端重新Get最新的version再重试
 	// "."后面可以换行的，方便看
-	res := r.db.WithContext(ctx).Model(domain.Video{}).
+	res := db.WithContext(ctx).Model(domain.Video{}).
 		Where("id = ? AND version = ?", video.ID, video.Version).
 		// 定义一个map[string]any显式更新指定的字段
 		Updates(map[string]any{
@@ -104,8 +116,6 @@ func (r *VideoRepository) Save(ctx context.Context, video *domain.Video) error {
 	if res.RowsAffected == 0 {
 		return domain.ErrVersionConflict
 	}
-	// 同步更新一下内存中的副本
-	video.Version++
 	return nil
 }
 
