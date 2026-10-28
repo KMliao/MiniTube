@@ -100,8 +100,7 @@ func (s *VideoService) Get(ctx context.Context, id int64) (*domain.Video, error)
 		// 作用是防缓存穿透，恶意扫描不存在的id不会穿透到数据库
 		return nil, domain.ErrVideoNotFound
 	case err == nil:
-		// 正常命中缓存，返回缓存并给视频浏览量+1
-		s.countView(ctx, id)
+		// 正常命中缓存，返回缓存但不增加浏览量，只有签发播放URL时增加浏览量
 		return cached, nil
 	default:
 		slog.Warn("视频缓存读取失败", "video_id", id, "error", err)
