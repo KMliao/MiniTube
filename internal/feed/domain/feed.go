@@ -17,8 +17,8 @@ import (
 // 领域错误
 var ErrInvalidCursor = errors.New("invalid feed cursor")
 
-// 哪些状态的视频能进入Feed流
-var PublishedVideoStatuses = []string{"uploaded", "processing", "ready"}
+// 只有转码和封面都完成的 ready 视频才能进入 Feed 流，避免前端拿到尚不可播放的视频。
+var PublishedVideoStatuses = []string{"ready"}
 
 // 每一个Feed流中的视频对外的展示
 // 关注流直接就是这个展示，丢给HTTP包装响应
@@ -121,7 +121,7 @@ type HotFeedRanking interface {
 func RecommendScore(candidate RecommendCandidateStats, views int64, interest ViewerInterest, now time.Time) RecommendationEntry {
 	score := 0.0
 	reasons := make([]string, 0, 5)
-	
+
 	// 尝试从ViewerInterest的三个集合中，根据候选视频中的发布者id去取
 	// 如果命中了，说明这个视频的发布者跟当前用户的兴趣行为有交叉，给总分加上对应的分数
 	// 1.用户关注了这个视频的发布者
@@ -234,4 +234,3 @@ type RecommendationSessionRanking interface {
 	Reset(ctx context.Context, userID int64, sessionID string, entries []RecommendationEntry) error
 	Page(ctx context.Context, userID int64, sessionID string, offset int64, limit int) ([]RecommendationEntry, bool, error)
 }
-

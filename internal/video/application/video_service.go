@@ -586,15 +586,11 @@ func (s *VideoService) GetPlayURL(ctx context.Context, videoID int64) (*Playback
 	if err != nil {
 		return nil, domain.ErrVideoNotFound
 	}
-	// ready且有转码产物时优先播放rendition；没有产物（例如旧数据）回退源对象。
-	playbackKey := video.ObjectKey
-	if video.Status == domain.StatusReady && video.RenditionObjectKey != "" {
-		playbackKey = video.RenditionObjectKey
-	}
-	if !domain.IsPublished(video.Status) || playbackKey == "" {
+	// 只有视频处于 ready 且存在转码产物 key 时，才签发播放地址。
+	if video.Status != domain.StatusReady || video.RenditionObjectKey == "" {
 		return nil, domain.ErrVideoNotPlayable
 	}
-	url, err := s.storage.PresignGet(ctx, playbackKey, s.presignTTL)
+	url, err := s.storage.PresignGet(ctx, video.RenditionObjectKey, s.presignTTL)
 	if err != nil {
 		return nil, fmt.Errorf("签发临时播放URL: %w", err)
 	}
@@ -613,8 +609,8 @@ func (s *VideoService) GetCoverURL(ctx context.Context, videoID int64) (*Playbac
 	if err != nil {
 		return nil, domain.ErrVideoNotFound
 	}
-	// 如果不是可播放的状态或者封面不存在，就返回封面不存在
-	if !domain.IsPublished(video.Status) || video.CoverObjectKey == "" {
+	// 只有 ready 视频且已记录封面产物 key 时，才签发临时封面地址。
+	if video.Status != domain.StatusReady || video.CoverObjectKey == "" {
 		return nil, domain.ErrCoverNotFound
 	}
 	// 用封面Key签发临时URL
