@@ -43,4 +43,6 @@ type UserRepository interface {
 	Create(ctx context.Context, user *User) error
 	FindByUsername(ctx context.Context, username string) (*User, error)
 	FindByID(ctx context.Context, ID int64) (*User, error)
+	// ListFollowing返回当前用户关注的全部用户，供关注列表接口一次性构造对外视图。
+	ListFollowing(ctx context.Context, userID int64) ([]User, error)
 }

@@ -55,6 +55,8 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *UserHandler, auth gin.HandlerFunc)
 	rg.POST("/login", h.Login)
 	// 下面是需要鉴权中间件的, 路由级中间件手动挂载
 	rg.GET("/getme", auth, h.GetMe)
+	// 关注列表属于当前用户的私有关系数据，要求登录，并在静态路由之前注册以避开 /:id。
+	rg.GET("/following", auth, h.ListFollowing)
 	// 视频对象只带作者ID，前端据此查询公开用户资料；该接口不要求登录。
 	rg.GET("/:id", h.GetByID)
 }
@@ -142,4 +144,22 @@ func (h *UserHandler) GetByID(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, NewUserResponse(user))
+}
+
+// ListFollowing一次返回当前登录用户关注的所有用户公开资料，前端无需再逐个按 ID 查询。
+func (h *UserHandler) ListFollowing(c *gin.Context) {
+	userID, ok := web.UserIDFrom(c)
+	if !ok {
+		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), userRequestTimeut)
+	defer cancel()
+	users, err := h.svc.ListFollowing(ctx, userID)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+	// 直接返回公开用户视图数组；空列表也编码为 []，避免前端区分 null 和数组。
+	c.JSON(http.StatusOK, NewUserResponses(users))
 }

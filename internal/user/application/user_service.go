@@ -86,3 +86,12 @@ func (s *UserService) GetByID(ctx context.Context, id int64) (*domain.User, erro
 	}
 	return user, nil
 }
+
+// ListFollowing返回当前用户关注的用户列表；用户资料只在 HTTP 边界转换成公开视图。
+func (s *UserService) ListFollowing(ctx context.Context, userID int64) ([]domain.User, error) {
+	users, err := s.repo.ListFollowing(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("获取用户%d的关注列表失败: %w", userID, err)
+	}
+	return users, nil
+}

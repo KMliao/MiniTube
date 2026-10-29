@@ -75,3 +75,19 @@ func (r *UserRepository) FindByID(ctx context.Context, id int64) (*domain.User, 
 	}
 	return &user, nil
 }
+
+// ListFollowing通过关注关系一次查出用户公开资料，避免前端为每个关注对象再请求一次用户详情。
+func (r *UserRepository) ListFollowing(ctx context.Context, userID int64) ([]domain.User, error) {
+	users := make([]domain.User, 0)
+	err := r.db.WithContext(ctx).
+		Table("follows AS f").
+		Select("u.id, u.username, u.created_at").
+		Joins("JOIN users AS u ON u.id = f.followee_id").
+		Where("f.follower_id = ?", userID).
+		Order("f.id DESC").
+		Scan(&users).Error
+	if err != nil {
+		return nil, fmt.Errorf("查询用户%d关注的人: %w", userID, err)
+	}
+	return users, nil
+}

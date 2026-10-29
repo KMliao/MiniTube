@@ -35,6 +35,15 @@ func NewUserResponse(u *domain.User) UserResponse {
 	}
 }
 
+// NewUserResponses将领域用户批量转换成公开视图，确保响应中不会带出密码哈希等内部字段。
+func NewUserResponses(users []domain.User) []UserResponse {
+	responses := make([]UserResponse, 0, len(users))
+	for i := range users {
+		responses = append(responses, NewUserResponse(&users[i]))
+	}
+	return responses
+}
+
 // 响应体结构定义
 type LoginResponse struct {
 	Token string       `json:"token"`
