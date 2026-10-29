@@ -309,7 +309,8 @@ func (h *VideoHandler) CompleteUpload(c *gin.Context) {
 		web.WriteError(c, http.StatusBadRequest, "无效请求："+err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
+	// Complete 可能需要对象存储合并大文件，使用独立的较长超时；客户端断开时仍随请求上下文取消。
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 45*time.Second)
 	defer cancel()
 	// 涉及视频状态的修改，返回最新状态的视频
 	video, err := h.svc.CompleteUpload(ctx, userID, videoID, req.PartNumbers)

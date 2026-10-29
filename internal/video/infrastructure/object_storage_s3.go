@@ -45,8 +45,10 @@ func storageError(operation string, err error) error {
 	if errors.As(err, &apiErr) {
 		switch apiErr.ErrorCode() {
 		case "NoSuchKey", "NotFound":
-			return fmt.Errorf("%s:%w", operation, domain.ErrUploadNotFound)
+			// 最终对象缺失与 multipart 上传会话缺失是两种不同事实，服务层据此决定如何恢复。
+			return fmt.Errorf("%s:%w", operation, domain.ErrObjectNotFound)
 		case "NoSuchUpload":
+			// 完成或终止后 uploadID 会失效；上层可再检查最终对象，判断 Complete/Abort 是否已成功。
 			return fmt.Errorf("%s:%w", operation, domain.ErrUploadNotFound)
 		}
 	}
@@ -105,7 +107,8 @@ func (s *S3ObjectStorage) ListParts(ctx context.Context, uploadID, objectKey str
 		// 还有下一页就取一页，注意要传入ctx
 		page, err := paginator.NextPage(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("获取已上传分片:%w", err)
+			// NoSuchUpload 需要转成领域错误，Complete/Abort 重试逻辑依赖它区分远端会话已结束。
+			return nil, storageError("获取已上传分片", err)
 		}
 		// 遍历这页数据放入out中，注意是page内部的Parts才可以遍历
 		for _, v := range page.Parts {
@@ -142,7 +145,8 @@ func (s *S3ObjectStorage) CompleteMultipartUpload(ctx context.Context, uploadID,
 		MultipartUpload: &s3types.CompletedMultipartUpload{Parts: completed},
 	})
 	if err != nil {
-		return fmt.Errorf("分片组装:%w", err)
+		// Complete 可能在远端成功但响应丢失；上层会结合最终对象是否存在判断结果。
+		return storageError("分片组装", err)
 	}
 	return nil
 }

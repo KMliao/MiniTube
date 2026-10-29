@@ -326,6 +326,58 @@ func uploadTask(video *domain.Video) (string, error) {
 	return video.StorageUploadID, nil
 }
 
+// isUploadCompleted 判断上传对象是否已完成生命周期中的 Complete 阶段。
+// failed 表示后续转码失败，但上传本身已经完成，重复 Complete 仍应返回当前视频。
+func isUploadCompleted(status string) bool {
+	switch status {
+	case domain.StatusUploaded, domain.StatusProcessing, domain.StatusReady, domain.StatusFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+// sourceObjectExists 用对象存储中的最终对象判断 Complete 是否已在远端成功。
+// 只有明确的对象不存在才返回 false；网络、权限等错误必须上抛，不能误判成未完成。
+func (s *VideoService) sourceObjectExists(ctx context.Context, objectKey string) (bool, error) {
+	_, err := s.storage.Stat(ctx, objectKey)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, domain.ErrObjectNotFound) {
+		return false, nil
+	}
+	return false, err
+}
+
+// saveUploadedAndEnqueue 把视频改为 uploaded，并与转码事件放进同一个数据库事务。
+// Complete 成功后若这里失败，最终对象仍在；客户端再次请求时会重新走到这个方法补记状态。
+func (s *VideoService) saveUploadedAndEnqueue(ctx context.Context, video *domain.Video) (*domain.Video, error) {
+	eventID, err := domain.NewEventID()
+	if err != nil {
+		return nil, fmt.Errorf("为视频 %d 生成转码事件ID: %w", video.ID, err)
+	}
+	video.Status = domain.StatusUploaded
+	// 上传会话在 Complete 后已失效，不再把旧 uploadID 留作活动任务标识。
+	video.StorageUploadID = ""
+	job := domain.TranscodeJob{
+		EventID:   eventID,
+		VideoID:   video.ID,
+		SourceKey: video.ObjectKey,
+	}
+	if err := s.repo.SaveAndEnqueueTranscode(ctx, video, job); err != nil {
+		// 并发 Complete 可能已有另一个请求先提交；读回终态后按幂等成功返回。
+		if errors.Is(err, domain.ErrVersionConflict) {
+			latest, findErr := s.repo.FindByID(ctx, video.ID)
+			if findErr == nil && isUploadCompleted(latest.Status) {
+				return latest, nil
+			}
+		}
+		return nil, fmt.Errorf("保存已上传视频并写入转码outbox: %w", err)
+	}
+	return video, nil
+}
+
 // 为客户端批量签发临时上传URL
 func (s *VideoService) CreateUploadPartURLs(ctx context.Context, userID, videoID int64, partNumbers []int) ([]UploadPartURL, error) {
 	// 验证owner权限
@@ -399,17 +451,22 @@ func (s *VideoService) CompleteUpload(ctx context.Context, userID, videoID int64
 	if video.UserID != userID {
 		return nil, domain.ErrNotVideoOwner
 	}
+	// 客户端可能没收到上次成功响应；视频已进入上传完成后的任一状态时直接返回当前结果。
+	if isUploadCompleted(video.Status) {
+		return video, nil
+	}
 	// 验证视频绑定了一个上传任务
 	uploadID, err := uploadTask(video)
 	if uploadID == "" || err != nil {
 		return nil, fmt.Errorf("查询上传任务:%w", err)
 	}
-	// M05阶段转码任务ID在 Complete 之前生成，它是纯本地计算，一旦失败，客户端重试完整流程即可
-	// 如果放在视频状态推进到uploaded后，客户端会以为上传视频失败了
-	// 而重试又会因为视频已经是uploaded被挡住
-	eventID, err := domain.NewEventID()
+	// Complete 的远端结果可能成功但本地没收到响应，或随后数据库提交失败；对象已存在就跳过失效的 uploadID，补记状态和 outbox。
+	objectExists, err := s.sourceObjectExists(ctx, video.ObjectKey)
 	if err != nil {
-		return nil, fmt.Errorf("new transcode event for video %d: %w", video.ID, err)
+		return nil, fmt.Errorf("检查视频对象是否已完成: %w", err)
+	}
+	if objectExists {
+		return s.saveUploadedAndEnqueue(ctx, video)
 	}
 	// 将客户端传来的分片号排序
 	partNumbers, err = normalizePartNumbers(partNumbers)
@@ -439,31 +496,27 @@ func (s *VideoService) CompleteUpload(ctx context.Context, userID, videoID int64
 		}
 		completed = append(completed, part)
 	}
-	// 到这里才真正让对象存储执行最终组装
-	if err := s.storage.CompleteMultipartUpload(ctx, uploadID, video.ObjectKey, completed); err != nil {
-		return nil, fmt.Errorf("组装最终文件: %w", err)
-	}
-	// 组装完成之后再检查一下最终文件真存在
-	if _, err := s.storage.Stat(ctx, video.ObjectKey); err != nil {
-		// 判断一下是不是文件不存在的领域错误，是就翻译成完成上传任务后文件不存在的那个邻域错误（有两个文件不存在记得吗），否则原样上抛
-		if errors.Is(err, domain.ErrObjectNotFound) {
+	// Complete 请求可能在对象存储成功后因网络中断而返回错误；之后用 Stat 判断远端的最终事实。
+	completeErr := s.storage.CompleteMultipartUpload(ctx, uploadID, video.ObjectKey, completed)
+	_, statErr := s.storage.Stat(ctx, video.ObjectKey)
+	if statErr != nil {
+		if completeErr != nil {
+			// 最终对象不存在时保留 Complete 的原始错误，例如分片校验失败或上传会话已失效。
+			if errors.Is(statErr, domain.ErrObjectNotFound) {
+				return nil, fmt.Errorf("组装最终文件失败: %w", completeErr)
+			}
+			return nil, fmt.Errorf("组装最终文件失败且无法确认对象状态: %w", errors.Join(completeErr, statErr))
+		}
+		if errors.Is(statErr, domain.ErrObjectNotFound) {
 			return nil, domain.ErrUploadObjectMissing
 		}
-		return nil, fmt.Errorf("确认最终文件: %w", err)
+		return nil, fmt.Errorf("确认最终文件: %w", statErr)
 	}
-	// 视频状态和转码任务必须作为一个数据库事务提交。
-	video.Status = domain.StatusUploaded
-	// 组装一个转码任务；事务成功后由outbox dispatcher负责投递。
-	job := domain.TranscodeJob{
-		// 用上之前提前生成的转码任务ID
-		EventID:   eventID,
-		VideoID:   videoID,
-		SourceKey: video.ObjectKey,
+	if completeErr != nil {
+		// 即使 Complete 返回错误，只要对象已存在，就按远端已成功处理并修复数据库状态。
+		slog.Warn("Complete 返回错误但最终对象已存在，按已完成处理", "video_id", video.ID, "error", completeErr)
 	}
-	if err := s.repo.SaveAndEnqueueTranscode(ctx, video, job); err != nil {
-		return nil, fmt.Errorf("保存已上传视频并写入转码outbox: %w", err)
-	}
-	return video, nil
+	return s.saveUploadedAndEnqueue(ctx, video)
 }
 
 // 终止上传任务并清理分片
@@ -477,18 +530,52 @@ func (s *VideoService) AbortUpload(ctx context.Context, userID, videoID int64) (
 	if video.UserID != userID {
 		return nil, domain.ErrNotVideoOwner
 	}
+	// 重复 Abort 时上传会话已经不存在；数据库已是 aborted 就直接返回相同结果。
+	if video.Status == domain.StatusAborted {
+		return video, nil
+	}
+	if video.Status != domain.StatusUploading {
+		return nil, domain.ErrInvalidUploadStatus
+	}
 	// 验证视频绑定了一个上传任务
 	uploadID, err := uploadTask(video)
 	if uploadID == "" || err != nil {
 		return nil, fmt.Errorf("查询上传任务:%w", err)
 	}
-	if err := s.storage.AbortMultipartUpload(ctx, uploadID, video.ObjectKey); err != nil {
-		return nil, fmt.Errorf("终止上传任务:%w", err)
+	// 如果对象已存在，说明 Complete 先在对象存储成功；此时不能把视频错误地标记为 aborted。
+	objectExists, err := s.sourceObjectExists(ctx, video.ObjectKey)
+	if err != nil {
+		return nil, fmt.Errorf("检查视频对象是否已完成: %w", err)
 	}
-	// 推进状态并入库
+	if objectExists {
+		return s.saveUploadedAndEnqueue(ctx, video)
+	}
+	if err := s.storage.AbortMultipartUpload(ctx, uploadID, video.ObjectKey); err != nil {
+		if !errors.Is(err, domain.ErrUploadNotFound) {
+			return nil, fmt.Errorf("终止上传任务: %w", err)
+		}
+		// NoSuchUpload 既可能是上次 Abort 已成功，也可能是 Complete 已成功；再看最终对象区分两种结果。
+		objectExists, checkErr := s.sourceObjectExists(ctx, video.ObjectKey)
+		if checkErr != nil {
+			return nil, fmt.Errorf("上传会话已不存在，确认最终对象状态失败: %w", checkErr)
+		}
+		if objectExists {
+			return s.saveUploadedAndEnqueue(ctx, video)
+		}
+		// uploadID 已不存在且最终对象也不存在，按上一次 Abort 已成功处理，继续补写 aborted 状态。
+	}
 	video.Status = domain.StatusAborted
+	// Abort 成功后对象存储已清理该会话，清空失效 ID 后再持久化状态。
+	video.StorageUploadID = ""
 	if err := s.repo.Save(ctx, video); err != nil {
-		return nil, fmt.Errorf("终止上传任务后入库:%w", err)
+		// 并发 Abort 可能已先写入 aborted；读回终态后按幂等成功返回。
+		if errors.Is(err, domain.ErrVersionConflict) {
+			latest, findErr := s.repo.FindByID(ctx, video.ID)
+			if findErr == nil && latest.Status == domain.StatusAborted {
+				return latest, nil
+			}
+		}
+		return nil, fmt.Errorf("终止上传任务后入库: %w", err)
 	}
 	return video, nil
 }
