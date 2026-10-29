@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -53,7 +54,9 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *UserHandler, auth gin.HandlerFunc)
 	rg.POST("/register", h.Register)
 	rg.POST("/login", h.Login)
 	// 下面是需要鉴权中间件的, 路由级中间件手动挂载
-	rg.GET("getme", auth, h.GetMe)
+	rg.GET("/getme", auth, h.GetMe)
+	// 视频对象只带作者ID，前端据此查询公开用户资料；该接口不要求登录。
+	rg.GET("/:id", h.GetByID)
 }
 
 // 注册，流程是 绑定->调service对应服务->返回响应，内部需要用到dto中的请求/响应体/统一错误响应
@@ -116,6 +119,24 @@ func (h *UserHandler) GetMe(c *gin.Context) {
 	defer cancel()
 	// 调用service的服务
 	user, err := h.svc.GetMe(ctx, id)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, NewUserResponse(user))
+}
+
+// GetByID按路径中的用户ID返回公开资料，复用脱敏响应体，不暴露密码哈希等内部字段。
+func (h *UserHandler) GetByID(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		web.WriteError(c, http.StatusBadRequest, "用户ID不合法")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c, userRequestTimeut)
+	defer cancel()
+	user, err := h.svc.GetByID(ctx, id)
 	if err != nil {
 		h.respondError(c, err)
 		return

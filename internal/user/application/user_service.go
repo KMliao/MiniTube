@@ -75,9 +75,14 @@ func (s *UserService) Login(ctx context.Context, username string, password strin
 
 // GetMe返回登录用户, 用ID查找返回用户信息
 func (s *UserService) GetMe(ctx context.Context, id int64) (*domain.User, error) {
+	return s.GetByID(ctx, id)
+}
+
+// GetByID按用户ID查询指定用户，供公开用户资料接口复用repository能力。
+func (s *UserService) GetByID(ctx context.Context, id int64) (*domain.User, error) {
 	user, err := s.repo.FindByID(ctx, id)
 	if err != nil {
-		return nil, fmt.Errorf("返回当前用户失败:%w", err)
+		return nil, fmt.Errorf("根据用户ID获取用户失败:%w", err)
 	}
 	return user, nil
 }
