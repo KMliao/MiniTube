@@ -115,6 +115,7 @@ func main() {
 	videoRepo := videoinfra.NewVideoRepository(db)
 	interactionRepo := interactioninfra.NewInteractionRepository(db)
 	followingRepo := feedinfra.NewFollowingFeedRepository(db)
+	feedVideoStats := feedinfra.NewFeedVideoStatsRepository(db)
 	hotStore := feedinfra.NewHotFeedStore(db)
 	ranking := feedinfra.NewRedisHotFeedRanking(rdb)
 	views := feedinfra.NewRedisHotViewCounter(rdb)
@@ -131,7 +132,7 @@ func main() {
 	// 在初始化社交行为application前先新建一个跨业务gate
 	gate := serviceGate{videos: videoRepo, users: userRepo}
 	interactionSvc := interactionapp.NewInteractionService(interactionRepo, gate)
-	feedSvc := feedapp.NewFeedService(followingRepo, hotStore, ranking, views, recommendStore, recommendViews, recommendFeed)
+	feedSvc := feedapp.NewFeedService(followingRepo, feedVideoStats, hotStore, ranking, views, recommendStore, recommendViews, recommendFeed)
 	// 启动热榜定时刷新和转码任务outbox
 	backgroundCtx, cancelBackground := context.WithCancel(context.Background())
 	defer cancelBackground()
@@ -144,11 +145,12 @@ func main() {
 	interactionHandler := interactionhttp.NewInteractionHandler(interactionSvc)
 	feedHandler := feedhttp.NewFeedHandler(feedSvc)
 	authMW := web.Auth(tokenManager)
+	optionalAuthMW := web.OptionalAuth(tokenManager)
 	ratelimit := web.RateLimit(rdb, cfg.RateLimit.PerMinute)
 
 	// 第四步：启动HTTP服务, 不直接 r.Run() 启动，而是自己定义httpserver，这样可以设置超时
 	// 参数中传入路由需要的Handler和中间件
-	r := router.New(userHandler, videoHandler, interactionHandler, feedHandler, authMW, ratelimit)
+	r := router.New(userHandler, videoHandler, interactionHandler, feedHandler, authMW, optionalAuthMW, ratelimit)
 	server := &http.Server{
 		// 注意这里的Addr要传入端口，不是ip(阴不阴啊还要自己补个“:”在前面)
 		Addr: ":" + cfg.App.Port,

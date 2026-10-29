@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	// 推荐会话Key前缀。userID和sessionID一起隔离不同用户/不同开屏会话。
-	recommendFeedPrefix = "feed:recommend:v1:"
+	// 推荐会话使用固定前缀；旧格式member由快照格式号校验拒绝。
+	recommendFeedPrefix = "feed:recommend:"
 	// 会话超过这段时间没继续翻页就过期，客户端需要重新开一个推荐会话。
 	recommendFeedTTL = time.Hour
 )
@@ -35,9 +35,13 @@ func NewRedisRecommendationFeed(rdb *redis.Client) *RedisRecommendationFeed {
 // 因此把视频ID和理由打包成JSON。结构体字段顺序固定，同一视频序列化结果也固定。
 type recommendMember struct {
 	// 同分数时Redis ZSet按member字典序排序；补零ID让字典序等于数字序。
-	OrderID string   `json:"order_id"`
-	VideoID int64    `json:"video_id"`
-	Reasons []string `json:"reasons"`
+	SnapshotVersion int      `json:"snapshot_version"`
+	OrderID         string   `json:"order_id"`
+	VideoID         int64    `json:"video_id"`
+	Reasons         []string `json:"reasons"`
+	LikeCount       int64    `json:"like_count"`
+	CommentCount    int64    `json:"comment_count"`
+	ViewCount       int64    `json:"view_count"`
 }
 
 func recommendKey(userID int64, sessionID string) string {
@@ -46,9 +50,13 @@ func recommendKey(userID int64, sessionID string) string {
 
 func encodeRecommendMember(entry domain.RecommendationEntry) (string, error) {
 	raw, err := json.Marshal(recommendMember{
-		OrderID: hotMember(entry.VideoID),
-		VideoID: entry.VideoID,
-		Reasons: entry.Reasons,
+		SnapshotVersion: feedStatsSnapshotVersion,
+		OrderID:         hotMember(entry.VideoID),
+		VideoID:         entry.VideoID,
+		Reasons:         entry.Reasons,
+		LikeCount:       entry.LikeCount,
+		CommentCount:    entry.CommentCount,
+		ViewCount:       entry.ViewCount,
 	})
 	if err != nil {
 		return "", fmt.Errorf("序列化推荐member: %w", err)
@@ -61,13 +69,19 @@ func decodeRecommendMember(member string) (domain.RecommendationEntry, error) {
 	if err := json.Unmarshal([]byte(member), &raw); err != nil {
 		return domain.RecommendationEntry{}, fmt.Errorf("解析推荐member: %w", domain.ErrInvalidCursor)
 	}
+	if raw.SnapshotVersion != feedStatsSnapshotVersion {
+		return domain.RecommendationEntry{}, fmt.Errorf("推荐member统计快照版本不支持: %w", domain.ErrInvalidCursor)
+	}
 	if raw.VideoID <= 0 || raw.OrderID != hotMember(raw.VideoID) {
 		return domain.RecommendationEntry{}, fmt.Errorf("推荐member视频ID不合法: %w", domain.ErrInvalidCursor)
 	}
 	// Reasons为空是合法的：这条视频可能既没有兴趣信号，也没有互动和新鲜度。
 	return domain.RecommendationEntry{
-		VideoID: raw.VideoID,
-		Reasons: raw.Reasons,
+		VideoID:      raw.VideoID,
+		Reasons:      raw.Reasons,
+		LikeCount:    raw.LikeCount,
+		CommentCount: raw.CommentCount,
+		ViewCount:    raw.ViewCount,
 	}, nil
 }
 

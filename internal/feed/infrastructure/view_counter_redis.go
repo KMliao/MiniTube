@@ -1,7 +1,7 @@
 package infrastructure
 
 // 这个文件是Feed模块公用的Redis浏览量infra。
-// Hot流和Recommend流都要读同一个videos:views:v1 ZSet，但它们的domain端口已经分开；
+// Hot流和Recommend流都要读同一个videos:views ZSet，但它们的domain端口已经分开；
 // 所以这里分别提供两个infra实现，避免Hot的实现类型被Recommend直接借用。
 
 import (
@@ -14,7 +14,7 @@ import (
 )
 
 // viewKey由video域在签发播放URL后写入；Feed域只读，不负责维护业务含义。
-const viewKey = "videos:views:v1"
+const viewKey = "videos:views"
 
 // 1.Hot流浏览量infra，实现domain.HotViewCounter
 type RedisHotViewCounter struct {

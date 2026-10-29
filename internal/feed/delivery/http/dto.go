@@ -17,18 +17,27 @@ type FeedVideoResponse struct {
 	Status      string    `json:"status"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+	// 匿名访问时为空并省略；已登录时明确返回 true 或 false。
+	LikedByMe    *bool `json:"liked_by_me,omitempty"`
+	LikeCount    int64 `json:"like_count"`
+	CommentCount int64 `json:"comment_count"`
+	ViewCount    int64 `json:"view_count"`
 }
 
 // FeedVideo转对外视图
 func NewFeedVideoResponse(v domain.FeedVideo) FeedVideoResponse {
 	return FeedVideoResponse{
-		ID:          v.ID,
-		UserID:      v.UserID,
-		Title:       v.Title,
-		Description: v.Description,
-		Status:      v.Status,
-		CreatedAt:   v.CreatedAt,
-		UpdatedAt:   v.UpdatedAt,
+		ID:           v.ID,
+		UserID:       v.UserID,
+		Title:        v.Title,
+		Description:  v.Description,
+		Status:       v.Status,
+		CreatedAt:    v.CreatedAt,
+		UpdatedAt:    v.UpdatedAt,
+		LikedByMe:    v.LikedByMe,
+		LikeCount:    v.LikeCount,
+		CommentCount: v.CommentCount,
+		ViewCount:    v.ViewCount,
 	}
 }
 

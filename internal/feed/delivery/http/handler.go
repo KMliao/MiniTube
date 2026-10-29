@@ -52,8 +52,9 @@ func (h *FeedHandler) respondError(c *gin.Context, err error) {
 }
 
 // 路由路径注册
-func RegisterRoutes(rg *gin.RouterGroup, h *FeedHandler, auth gin.HandlerFunc) {
-	rg.GET("/hot", h.Hot)
+func RegisterRoutes(rg *gin.RouterGroup, h *FeedHandler, auth, optionalAuth gin.HandlerFunc) {
+	// Hot 流仍允许匿名访问；可选鉴权只用于提供登录用户的点赞状态。
+	rg.GET("/hot", optionalAuth, h.Hot)
 	// 关注流需要登录才能看
 	rg.GET("/following", auth, h.Following)
 	// 推荐流同样需要登录：兴趣信号依赖当前用户
@@ -103,11 +104,15 @@ func (h *FeedHandler) Following(c *gin.Context) {
 
 // 2.获取Hot视频
 func (h *FeedHandler) Hot(c *gin.Context) {
+	var viewerID *int64
+	if id, ok := web.UserIDFrom(c); ok {
+		viewerID = &id
+	}
 	// 派生超时上下文
 	ctx, cancel := context.WithTimeout(c.Request.Context(), feedRequestTimeout)
 	defer cancel()
 	// 获取热榜全部视频，HotItem形状
-	items, err := h.svc.Hot(ctx)
+	items, err := h.svc.Hot(ctx, viewerID)
 	if err != nil {
 		h.respondError(c, err)
 		return

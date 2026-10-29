@@ -38,6 +38,8 @@ const (
 type FeedService struct {
 	// 关注流infra接口，提供关注流的全部能力
 	following domain.FollowingFeedRepository
+	// Feed统计读取使用批量查询；点赞用户状态不和全局榜单快照混在一起。
+	videoStats domain.FeedVideoStatsStore
 	// 下面都是Hot流的
 	// 1.浏览量读取infra接口
 	views domain.HotViewCounter
@@ -57,6 +59,7 @@ type FeedService struct {
 
 func NewFeedService(
 	following domain.FollowingFeedRepository,
+	videoStats domain.FeedVideoStatsStore,
 	hotStore domain.HotFeedStore,
 	ranking domain.HotFeedRanking,
 	views domain.HotViewCounter,
@@ -66,6 +69,7 @@ func NewFeedService(
 ) *FeedService {
 	return &FeedService{
 		following:       following,
+		videoStats:      videoStats,
 		hotStore:        hotStore,
 		ranking:         ranking,
 		views:           views,
@@ -75,6 +79,36 @@ func NewFeedService(
 		newSessionID:    newRecommendSessionID,
 		now:             time.Now,
 	}
+}
+
+// applyViewerLikes 批量补上当前用户的点赞状态；匿名请求保留 nil，由 DTO 省略该字段。
+func (s *FeedService) applyViewerLikes(ctx context.Context, videos []*domain.FeedVideo, viewerID *int64) error {
+	if viewerID == nil {
+		for _, video := range videos {
+			video.LikedByMe = nil
+		}
+		return nil
+	}
+	if len(videos) == 0 {
+		return nil
+	}
+
+	ids := make([]int64, 0, len(videos))
+	for _, video := range videos {
+		ids = append(ids, video.ID)
+	}
+	likedIDs, err := s.videoStats.LikedVideoIDs(ctx, *viewerID, ids)
+	if err != nil {
+		return fmt.Errorf("读取用户%d对Feed视频的点赞状态: %w", *viewerID, err)
+	}
+	for _, video := range videos {
+		liked := false
+		if _, ok := likedIDs[video.ID]; ok {
+			liked = true
+		}
+		video.LikedByMe = &liked
+	}
+	return nil
 }
 
 // 规范关注流的页大小的工具函数
@@ -116,11 +150,36 @@ func (s *FeedService) Following(ctx context.Context, userID int64, cursor int64,
 	if n := len(page.Items); n > 0 {
 		page.NextCursor = page.Items[n-1].ID
 	}
+	// 关注流没有榜单快照，在当前页批量读取点赞/评论总数和 Redis 浏览量。
+	ids := make([]int64, 0, len(page.Items))
+	for _, video := range page.Items {
+		ids = append(ids, video.ID)
+	}
+	engagement, err := s.videoStats.Engagement(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("读取关注流视频互动总数: %w", err)
+	}
+	views, err := s.views.ViewCounts(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("读取关注流视频浏览量: %w", err)
+	}
+	videoRefs := make([]*domain.FeedVideo, 0, len(page.Items))
+	for i := range page.Items {
+		video := &page.Items[i]
+		stats := engagement[video.ID]
+		video.LikeCount = stats.LikeCount
+		video.CommentCount = stats.CommentCount
+		video.ViewCount = views[video.ID]
+		videoRefs = append(videoRefs, video)
+	}
+	if err := s.applyViewerLikes(ctx, videoRefs, &userID); err != nil {
+		return nil, err
+	}
 	return page, nil
 }
 
 // Hot流读取当前热榜视频
-func (s *FeedService) Hot(ctx context.Context) ([]domain.HotItem, error) {
+func (s *FeedService) Hot(ctx context.Context, viewerID *int64) ([]domain.HotItem, error) {
 	// 从Redis中读取出完整的热榜（entry是id + 分数的搭配）
 	entries, err := s.ranking.Top(ctx)
 	if err != nil {
@@ -156,10 +215,21 @@ func (s *FeedService) Hot(ctx context.Context) ([]domain.HotItem, error) {
 		if !ok {
 			continue
 		}
+		// 三项统计随榜单分数一起缓存，展示值与本轮热榜分数计算使用的数据一致。
+		feedVideo.LikeCount = entry.LikeCount
+		feedVideo.CommentCount = entry.CommentCount
+		feedVideo.ViewCount = entry.ViewCount
 		hotVideos = append(hotVideos, domain.HotItem{
 			Video: feedVideo,
 			Score: entry.Score,
 		})
+	}
+	videoRefs := make([]*domain.FeedVideo, 0, len(hotVideos))
+	for i := range hotVideos {
+		videoRefs = append(videoRefs, &hotVideos[i].Video)
+	}
+	if err := s.applyViewerLikes(ctx, videoRefs, viewerID); err != nil {
+		return nil, err
 	}
 	return hotVideos, nil
 }
@@ -195,8 +265,11 @@ func (s *FeedService) RefreshHot(ctx context.Context) error {
 			now,
 		)
 		entries = append(entries, domain.HotRankingEntry{
-			VideoID: candidate.VideoID,
-			Score:   score,
+			VideoID:      candidate.VideoID,
+			Score:        score,
+			LikeCount:    candidate.Likes,
+			CommentCount: candidate.Comments,
+			ViewCount:    views[candidate.VideoID],
 		})
 	}
 	// 对HotRankingEntry排序，score 高在前；同分时 ID 大在前
@@ -364,7 +437,6 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 	if err != nil {
 		return nil, fmt.Errorf("读取推荐会话分页: %w", err)
 	}
-
 	// 榜单里只有视频ID，批量回源一次，避免每条视频都查数据库。
 	ids := make([]int64, 0, len(entries))
 	for _, entry := range entries {
@@ -386,11 +458,22 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 			// 视频可能刚好被删除；这一页少一条即可，会话内其他视频仍然保持稳定。
 			continue
 		}
+		// 推荐会话固定了计算分数时的互动快照，翻页时沿用同一组统计值。
+		video.LikeCount = entry.LikeCount
+		video.CommentCount = entry.CommentCount
+		video.ViewCount = entry.ViewCount
 		items = append(items, domain.RecommendationItem{
 			Video:   video,
 			Score:   entry.Score,
 			Reasons: entry.Reasons,
 		})
+	}
+	videoRefs := make([]*domain.FeedVideo, 0, len(items))
+	for i := range items {
+		videoRefs = append(videoRefs, &items[i].Video)
+	}
+	if err := s.applyViewerLikes(ctx, videoRefs, &userID); err != nil {
+		return nil, err
 	}
 
 	page := &RecommendPage{Items: items, HasMore: hasMore}

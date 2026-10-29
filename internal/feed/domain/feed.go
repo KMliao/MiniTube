@@ -31,6 +31,11 @@ type FeedVideo struct {
 	Status      string    `gorm:"column:status"`
 	CreatedAt   time.Time `gorm:"column:created_at"`
 	UpdatedAt   time.Time `gorm:"column:updated_at"`
+	// 下面的字段由 application 在组装 Feed 响应时补齐，不直接映射数据库列。
+	LikedByMe    *bool `gorm:"-"`
+	LikeCount    int64 `gorm:"-"`
+	CommentCount int64 `gorm:"-"`
+	ViewCount    int64 `gorm:"-"`
 }
 
 // 下面是按关注流以及Hot流分开的各自的domain内容
@@ -42,6 +47,18 @@ type FeedVideo struct {
 // 2.infra接口，只有一个方法，传入用户id，返回他关注的人的一页视频(FeedVideo形状)，是的这个也有游标分页
 type FollowingFeedRepository interface {
 	ListFollowing(ctx context.Context, followerID int64, cursor int64, limit int) ([]FeedVideo, error)
+}
+
+// FeedVideoEngagement 保存点赞和评论总数；关注流在取页时批量读取这两个值。
+type FeedVideoEngagement struct {
+	LikeCount    int64
+	CommentCount int64
+}
+
+// FeedVideoStatsStore 提供批量统计和当前用户点赞状态查询，避免按视频逐条访问数据库。
+type FeedVideoStatsStore interface {
+	Engagement(ctx context.Context, videoIDs []int64) (map[int64]FeedVideoEngagement, error)
+	LikedVideoIDs(ctx context.Context, userID int64, videoIDs []int64) (map[int64]struct{}, error)
 }
 
 // --Hot流--
@@ -72,12 +89,13 @@ type HotCandidateStats struct {
 	Comments    int64
 }
 
-// 用HotCandidateStats中的东西+redis读取video层中定义的ZSet里的浏览量，算了分数就变成这个形状
-// 注意，读取浏览量这个操作不算外部业务要提供的能力，直接在Feed层中写一个infra来提供
-// 它代表Redis中ZSet一个元素的样子，VideoID是member，Score是分数
+// 用 HotCandidateStats 和 Redis 浏览量算分后形成此结构，并保留算分时的统计快照供 Feed 展示。
 type HotRankingEntry struct {
-	VideoID int64
-	Score   float64
+	VideoID      int64
+	Score        float64
+	LikeCount    int64
+	CommentCount int64
+	ViewCount    int64
 }
 
 // HotRankingEntry再进一步，用VideoID从数据库中拿出视频转成FeedVideo形状得到HotItem
@@ -165,9 +183,12 @@ func RecommendScore(candidate RecommendCandidateStats, views int64, interest Vie
 	}
 
 	return RecommendationEntry{
-		VideoID: candidate.VideoID,
-		Score:   score,
-		Reasons: reasons,
+		VideoID:      candidate.VideoID,
+		Score:        score,
+		Reasons:      reasons,
+		LikeCount:    candidate.Likes,
+		CommentCount: candidate.Comments,
+		ViewCount:    views,
 	}
 }
 
@@ -197,12 +218,15 @@ type ViewerInterest struct {
 	CommentedAuthorIDs map[int64]struct{}
 }
 
-// RecommendationEntry是一条推荐排名事实：视频ID + 推荐分 + 可读理由。
-// Reasons会透给前端，用来演示“这条视频为什么被推荐”，不做黑盒推荐。
+// RecommendationEntry 保存推荐排名、可读理由和计算该排名时的互动统计快照。
+// Reasons 会透给前端，用来演示“这条视频为什么被推荐”，不做黑盒推荐。
 type RecommendationEntry struct {
-	VideoID int64
-	Score   float64
-	Reasons []string
+	VideoID      int64
+	Score        float64
+	Reasons      []string
+	LikeCount    int64
+	CommentCount int64
+	ViewCount    int64
 }
 
 // RecommendationItem是推荐流最终的一条展示事实。

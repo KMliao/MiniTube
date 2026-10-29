@@ -2,7 +2,7 @@
 // 依托redis中的ZSet数据结构实现，即有序集合
 // 是这个样子的：key -> 多个 member，每个 member 都有一个 score
 // 像一个小榜单，Key索引榜单，member对应视频，每个member一个分数
-// key: hot:videos
+// key: videos:views
 // member    score
 // --------  -----
 // "3"       12

@@ -11,7 +11,7 @@ import (
 
 // 依托redis中的ZSet数据结构实现浏览表，即有序集合
 // 是这个样子的：key -> 多个 member，每个 member 都有一个 score
-const viewCounterKey = "videos:views:v1"
+const viewCounterKey = "videos:views"
 
 type RedisViewCounter struct {
 	rdb *redis.Client
