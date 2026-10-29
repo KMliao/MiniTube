@@ -206,6 +206,15 @@ func (s *VideoService) List(ctx context.Context, cursor int64, limit int) (*Vide
 	return &page, nil
 }
 
+// ListReadyByUser 获取指定用户的全部 ready 视频，状态和用户范围由 repository 查询保证。
+func (s *VideoService) ListReadyByUser(ctx context.Context, userID int64) ([]domain.Video, error) {
+	videos, err := s.repo.ListReadyByUser(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("获取用户%d的ready视频列表: %w", userID, err)
+	}
+	return videos, nil
+}
+
 // 更新视频
 // 流程：查出来 + 验owner权限 + 改 + 落库
 // 注意，需要修改的字段以指针类型传入(判断是不是nil来区分是没传还是传了个零值)，额外传入视频id和用户id用来定位视频和验证权限

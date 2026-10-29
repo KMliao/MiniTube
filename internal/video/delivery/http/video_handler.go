@@ -75,6 +75,8 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc
 		// 再分一组owned出来，但是不匹配任何前缀，只挂上鉴权中间件，owner验证由service完成
 		owned := rg.Group("", auth)
 		{
+			// 个人视频列表只暴露登录用户自己的 ready 视频。
+			owned.GET("/mine/ready", h.ListMyReadyVideos)
 			// 动作由请求表示，而不是写在URL中
 			// 插入一个视频并创建上传任务
 			owned.POST("/upload", h.CreateUpload)
@@ -183,6 +185,24 @@ func (h *VideoHandler) List(c *gin.Context) {
 	}
 	// 调用dto.NewVideoListResponse，把分页业务结构体中的值传入进去，得到真正的一页数据（视频集合 + cursor + hasmore）
 	c.JSON(http.StatusOK, NewVideoListResponse(page.Items, page.NextCursor, page.HasMore))
+}
+
+// ListMyReadyVideos 返回当前登录用户所有已完成转码的视频。
+func (h *VideoHandler) ListMyReadyVideos(c *gin.Context) {
+	userID, ok := web.UserIDFrom(c)
+	if !ok {
+		// 路由已挂鉴权；这里再校验一次，避免路由配置遗漏时把用户范围变成空值。
+		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c, videoRequestTimeout)
+	defer cancel()
+	videos, err := h.svc.ListReadyByUser(ctx, userID)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, NewReadyVideosResponse(videos))
 }
 
 // 更新指定视频（需要鉴权 + 验owner）

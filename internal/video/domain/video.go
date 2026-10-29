@@ -49,6 +49,8 @@ type VideoRepository interface {
 	Create(ctx context.Context, video *Video) error
 	FindByID(ctx context.Context, id int64) (*Video, error)
 	List(ctx context.Context, cursor int64, limit int) ([]Video, error)
+	// ListReadyByUser 返回指定用户的全部 ready 视频，供个人视频列表使用。
+	ListReadyByUser(ctx context.Context, userID int64) ([]Video, error)
 	Save(ctx context.Context, video *Video) error
 	// SaveAndEnqueueTranscode 原子地保存视频状态并写入转码outbox事件。
 	SaveAndEnqueueTranscode(ctx context.Context, video *Video, job TranscodeJob) error

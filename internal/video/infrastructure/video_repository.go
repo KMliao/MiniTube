@@ -65,6 +65,19 @@ func (r *VideoRepository) List(ctx context.Context, cursor int64, limit int) ([]
 	return videos, nil
 }
 
+// ListReadyByUser 只查询指定用户已完成转码的视频，并按视频 ID 倒序返回。
+func (r *VideoRepository) ListReadyByUser(ctx context.Context, userID int64) ([]domain.Video, error) {
+	// user_id 和 status 一起限定结果，避免返回其他用户的视频或尚未完成转码的视频。
+	videos := make([]domain.Video, 0)
+	if err := r.db.WithContext(ctx).
+		Where("user_id = ? AND status = ?", userID, domain.StatusReady).
+		Order("id DESC").
+		Find(&videos).Error; err != nil {
+		return nil, fmt.Errorf("查询用户%d的ready视频: %w", userID, err)
+	}
+	return videos, nil
+}
+
 // 补充一些gorm的基础知识
 // 增查删都必然递一个 model struct 进去（增递要插入的行，查递接收结果的行/切片，删递一个表明身份的空实例），GORM 从它认表
 // 唯独「用 map 更新」例外——map[string]any 里只有列名和值，没有任何 Go 类型信息，GORM 不知道该去哪张表

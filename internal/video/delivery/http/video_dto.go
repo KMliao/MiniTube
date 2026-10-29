@@ -55,6 +55,11 @@ type VideoListResponse struct {
 	HasMore bool `json:"has_more"`
 }
 
+// ready 视频列表不分页，使用单独响应避免返回无意义的游标字段。
+type ReadyVideosResponse struct {
+	Videos []VideoResponse `json:"videos"`
+}
+
 // 一个分片的限时直传URL响应
 type UploadPartResponse struct {
 	PartNumber int       `json:"part_number"`
@@ -108,6 +113,15 @@ func NewVideoListResponse(items []domain.Video, nextCursor int64, hasMore bool) 
 		NextCursor: nextCursor,
 		HasMore:    hasMore,
 	}
+}
+
+// NewReadyVideosResponse 将当前用户的 ready 视频转换为 HTTP 展示结构，并确保空结果序列化为 []。
+func NewReadyVideosResponse(items []domain.Video) ReadyVideosResponse {
+	out := make([]VideoResponse, 0, len(items))
+	for _, v := range items {
+		out = append(out, NewVideoResponse(&v))
+	}
+	return ReadyVideosResponse{Videos: out}
 }
 
 // 返回一堆分片的限时直传URL响应，注意传入的是业务层定义的直传URL业务形状
