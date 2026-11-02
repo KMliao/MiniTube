@@ -133,8 +133,14 @@ func (s *FeedService) Following(ctx context.Context, userID int64, cursor int64,
 			return nil, fmt.Errorf("读取用户%d对关注流视频的点赞状态: %w", userID, err)
 		}
 		for i := range page.Items {
-			_, liked := likedIDs[page.Items[i].ID]
-			page.Items[i].LikedByMe = liked
+			// 命中点赞 ID 集合就设置为 true，否则明确设置为 false。
+			_, ok := likedIDs[page.Items[i].ID]
+			if ok {
+				page.Items[i].LikedByMe = true
+			}
+			if !ok {
+				page.Items[i].LikedByMe = false
+			}
 		}
 	}
 	return page, nil
@@ -356,26 +362,64 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 			return nil, fmt.Errorf("读取推荐候选视频浏览量: %w", err)
 		}
 
-		// 1.4 查询用于推荐打分的当前用户兴趣信号。
-		interest, err := s.recommend.ViewerInterest(ctx, userID)
+		// 1.4 查询当前用户关注、点赞或评论过其内容的作者 ID 集合。
+		authorInterestSets, err := s.recommend.AuthorInterestSets(ctx, userID)
 		if err != nil {
 			return nil, fmt.Errorf("读取用户%d的兴趣信号: %w", userID, err)
 		}
 
-		// 1.5 排除用户自己的作品，为剩余候选计算分数并确定排序。
+		// 1.5 排除用户自己的作品，为其余候选计算分数、组装榜单项和推荐理由。
 		entries := make([]domain.RecommendationEntry, 0, len(candidates))
 		for _, candidate := range candidates {
 			// 过滤当前用户自己的作品，避免推荐给作者本人。
 			if candidate.UserID == userID {
 				continue
 			}
-			entries = append(entries, domain.RecommendScore(
-				candidate,
-				viewCounts[candidate.VideoID],
-				engagementByVideoID[candidate.VideoID],
-				interest,
-				s.now(),
-			))
+
+			engagement := engagementByVideoID[candidate.VideoID]
+			views := viewCounts[candidate.VideoID]
+			now := s.now()
+			score := domain.RecommendScore(
+				candidate.UserID,
+				views,
+				engagement.LikeCount,
+				engagement.CommentCount,
+				authorInterestSets,
+				candidate.PublishedAt,
+				now,
+			)
+
+			// 根据命中的作者关系和内容信号组装可读理由。
+			reasons := make([]string, 0, 5)
+			if _, ok := authorInterestSets.FollowedAuthorIDs[candidate.UserID]; ok {
+				reasons = append(reasons, "followed_author")
+			}
+			if _, ok := authorInterestSets.LikedAuthorIDs[candidate.UserID]; ok {
+				reasons = append(reasons, "liked_author")
+			}
+			if _, ok := authorInterestSets.CommentedAuthorIDs[candidate.UserID]; ok {
+				reasons = append(reasons, "commented_author")
+			}
+			if views > 0 || engagement.LikeCount > 0 || engagement.CommentCount > 0 {
+				reasons = append(reasons, "engagement")
+			}
+			ageHours := now.Sub(candidate.PublishedAt).Hours()
+			if ageHours < 0 {
+				ageHours = 0
+			}
+			if ageHours < 24 {
+				reasons = append(reasons, "fresh_content")
+			}
+
+			// 在 application 组装推荐榜单对象及算分时的互动计数快照。
+			entries = append(entries, domain.RecommendationEntry{
+				VideoID:      candidate.VideoID,
+				Score:        score,
+				Reasons:      reasons,
+				LikeCount:    engagement.LikeCount,
+				CommentCount: engagement.CommentCount,
+				ViewCount:    views,
+			})
 		}
 		sort.SliceStable(entries, func(i, j int) bool {
 			if entries[i].Score != entries[j].Score {
@@ -451,8 +495,14 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 			return nil, fmt.Errorf("读取用户%d对推荐视频的点赞状态: %w", userID, err)
 		}
 		for i := range items {
-			_, liked := likedIDs[items[i].Video.ID]
-			items[i].Video.LikedByMe = liked
+			// 命中点赞 ID 集合就设置为 true，否则明确设置为 false。
+			_, ok := likedIDs[items[i].Video.ID]
+			if ok {
+				items[i].Video.LikedByMe = true
+			}
+			if !ok {
+				items[i].Video.LikedByMe = false
+			}
 		}
 	}
 

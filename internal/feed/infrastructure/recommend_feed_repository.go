@@ -74,9 +74,9 @@ func (r *RecommendFeedRepository) VideosByIDs(ctx context.Context, videoIDs []in
 	return videos, nil
 }
 
-// ViewerInterest 将用户的关注、点赞、评论行为转换为作者 ID 集合，供推荐打分匹配。
-func (r *RecommendFeedRepository) ViewerInterest(ctx context.Context, viewerID int64) (domain.ViewerInterest, error) {
-	interest := domain.ViewerInterest{
+// AuthorInterestSets 查询当前用户关注、点赞或评论过其内容的作者 ID 集合，供推荐打分匹配。
+func (r *RecommendFeedRepository) AuthorInterestSets(ctx context.Context, viewerID int64) (domain.ViewerAuthorInterestSets, error) {
+	authorInterestSets := domain.ViewerAuthorInterestSets{
 		FollowedAuthorIDs:  make(map[int64]struct{}),
 		LikedAuthorIDs:     make(map[int64]struct{}),
 		CommentedAuthorIDs: make(map[int64]struct{}),
@@ -89,10 +89,10 @@ func (r *RecommendFeedRepository) ViewerInterest(ctx context.Context, viewerID i
 		 FROM follows AS f
 		 WHERE f.follower_id = ?`, viewerID,
 	).Scan(&followedIDs).Error; err != nil {
-		return interest, fmt.Errorf("读取用户 %d 关注的作者: %w", viewerID, err)
+		return authorInterestSets, fmt.Errorf("读取用户 %d 关注的作者: %w", viewerID, err)
 	}
 	for _, authorID := range followedIDs {
-		interest.FollowedAuthorIDs[authorID] = struct{}{}
+		authorInterestSets.FollowedAuthorIDs[authorID] = struct{}{}
 	}
 
 	// 2. 查询用户点过赞的视频作者。
@@ -103,10 +103,10 @@ func (r *RecommendFeedRepository) ViewerInterest(ctx context.Context, viewerID i
 		 JOIN videos AS v ON v.id = l.video_id
 		 WHERE l.user_id = ?`, viewerID,
 	).Scan(&likedAuthorIDs).Error; err != nil {
-		return interest, fmt.Errorf("读取用户 %d 点赞过的作者: %w", viewerID, err)
+		return authorInterestSets, fmt.Errorf("读取用户 %d 点赞过的作者: %w", viewerID, err)
 	}
 	for _, authorID := range likedAuthorIDs {
-		interest.LikedAuthorIDs[authorID] = struct{}{}
+		authorInterestSets.LikedAuthorIDs[authorID] = struct{}{}
 	}
 
 	// 3. 查询用户评论过的视频作者。
@@ -117,13 +117,13 @@ func (r *RecommendFeedRepository) ViewerInterest(ctx context.Context, viewerID i
 		 JOIN videos AS v ON v.id = c.video_id
 		 WHERE c.user_id = ?`, viewerID,
 	).Scan(&commentedAuthorIDs).Error; err != nil {
-		return interest, fmt.Errorf("读取用户 %d 评论过的作者: %w", viewerID, err)
+		return authorInterestSets, fmt.Errorf("读取用户 %d 评论过的作者: %w", viewerID, err)
 	}
 	for _, authorID := range commentedAuthorIDs {
-		interest.CommentedAuthorIDs[authorID] = struct{}{}
+		authorInterestSets.CommentedAuthorIDs[authorID] = struct{}{}
 	}
 
-	return interest, nil
+	return authorInterestSets, nil
 }
 
 // recommendMember 将推荐顺序、理由和本次算分的统计快照编码进 Redis ZSet member。
@@ -210,14 +210,28 @@ func (r *RecommendFeedRepository) Reset(ctx context.Context, userID int64, sessi
 	return nil
 }
 
-// Page 按偏移量读取推荐会话的一页，并在成功读取后续期会话。
+// Page 从指定用户的推荐会话榜单中按排名偏移量读取一页。
+//
+// 推荐流游标不是视频 ID。sessionID 指向首次请求时保存到 Redis 的固定榜单，
+// offset 是榜单中的零起始排名位置；翻页时 application 将 offset 增加 limit。
+// 因为后续请求读取同一份会话榜单，所以榜单分数或新候选变化不会挪动本会话中的位置。
+//
+// Redis 的 ZREVRANGE 起止排名都包含在结果中，因此本方法读取
+// [offset, offset+limit-1]。例如 offset=20、limit=20 时读取第 20 至第 39 位。
+// hasMore 根据 ZCARD 得到的总条数计算：total > offset+limit。
+// 例如榜单有 53 条时，offset=20、limit=20 会读取第 20 至第 39 位，
+// 并因 53 > 40 返回 hasMore=true；offset=40 时最多读到第 52 位，hasMore=false。
+//
+// 返回的 hasMore 表示 Redis 会话榜单中还有后续条目；application 回源视频资料时，
+// 如果视频已删除或不再是 ready 状态，可能会跳过该条，因此不保证响应视频数达到 limit。
+// 成功读取后会刷新会话过期时间；长时间未翻页的会话过期后，继续使用游标会得到无效游标错误。
 func (r *RecommendFeedRepository) Page(ctx context.Context, userID int64, sessionID string, offset int64, limit int) ([]domain.RecommendationEntry, bool, error) {
 	if offset < 0 || limit <= 0 {
 		return nil, false, fmt.Errorf("推荐分页参数不合法: %w", domain.ErrInvalidCursor)
 	}
 	key := recommendKey(userID, sessionID)
 
-	// 1. 确认会话仍存在，并读取榜单长度和当前页内容。
+	// 1. 确认用户的推荐会话仍存在；过期或其他用户的会话都视为无效游标。
 	exists, err := r.rdb.Exists(ctx, key).Result()
 	if err != nil {
 		return nil, false, fmt.Errorf("检查推荐会话: %w", err)
@@ -225,6 +239,8 @@ func (r *RecommendFeedRepository) Page(ctx context.Context, userID int64, sessio
 	if exists == 0 {
 		return nil, false, fmt.Errorf("推荐会话不存在或已过期: %w", domain.ErrInvalidCursor)
 	}
+
+	// 2. 读取整个固定榜单的条数，再按零起始排名范围只取当前页。
 	total, err := r.rdb.ZCard(ctx, key).Result()
 	if err != nil {
 		return nil, false, fmt.Errorf("读取推荐会话长度: %w", err)
@@ -234,6 +250,8 @@ func (r *RecommendFeedRepository) Page(ctx context.Context, userID int64, sessio
 		return nil, false, fmt.Errorf("读取推荐会话分页: %w", err)
 	}
 
+	// 3. 解码每条 Redis member 中保存的视频 ID、推荐理由和算分时的计数快照；
+	// 分数单独保存在 ZSet 中，因此从 ZSet 返回值补回 entry.Score。
 	entries := make([]domain.RecommendationEntry, 0, len(zsetEntries))
 	for _, zsetEntry := range zsetEntries {
 		member, ok := zsetEntry.Member.(string)
@@ -248,7 +266,7 @@ func (r *RecommendFeedRepository) Page(ctx context.Context, userID int64, sessio
 		entries = append(entries, entry)
 	}
 
-	// 2. 成功翻页后续期，让持续使用的推荐会话保持有效。
+	// 4. 成功读取后续期会话，并根据榜单总数判断当前排名范围之后是否还有条目。
 	if err := r.rdb.Expire(ctx, key, recommendFeedTTL).Err(); err != nil {
 		return nil, false, fmt.Errorf("续期推荐会话: %w", err)
 	}

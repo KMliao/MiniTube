@@ -93,57 +93,42 @@ type HotFeedRepository interface {
 
 // 推荐流按用户行为和候选视频快照生成个人榜单，并在同一会话内保持排序不变。
 
-// RecommendScore 根据作者兴趣、视频互动快照和发布时间计算推荐分数及可解释理由。
+// RecommendScore 根据候选作者、互动数据、用户作者兴趣集合和发布时间计算推荐分数。
 // 关注作者加 30 分、点赞过作者加 12 分、评论过作者加 8 分；互动分最高 30 分，新内容加分在 24 小时内由 10 分线性衰减至 0。
-func RecommendScore(candidate RecommendCandidate, views int64, engagement FeedVideoEngagement, interest ViewerInterest, now time.Time) RecommendationEntry {
+func RecommendScore(authorID int64, views, likes, comments int64, interest ViewerAuthorInterestSets, publishedAt, now time.Time) float64 {
 	score := 0.0
-	reasons := make([]string, 0, 5)
 
-	// 1. 根据用户与候选作者的关系累加兴趣分，并记录命中的推荐理由。
-	if _, ok := interest.FollowedAuthorIDs[candidate.UserID]; ok {
+	// 1. 根据用户与候选作者的关系累加兴趣分。
+	if _, ok := interest.FollowedAuthorIDs[authorID]; ok {
 		score += 30
-		reasons = append(reasons, "followed_author")
 	}
-	if _, ok := interest.LikedAuthorIDs[candidate.UserID]; ok {
+	if _, ok := interest.LikedAuthorIDs[authorID]; ok {
 		score += 12
-		reasons = append(reasons, "liked_author")
 	}
-	if _, ok := interest.CommentedAuthorIDs[candidate.UserID]; ok {
+	if _, ok := interest.CommentedAuthorIDs[authorID]; ok {
 		score += 8
-		reasons = append(reasons, "commented_author")
 	}
 
 	// 2. 对浏览、点赞和评论计数做 log2 压缩，限制互动热度最高 30 分。
 	engagementScore := log2(1+float64(views)) +
-		2*log2(1+float64(engagement.LikeCount)) +
-		3*log2(1+float64(engagement.CommentCount))
+		2*log2(1+float64(likes)) +
+		3*log2(1+float64(comments))
 	if engagementScore > 30 {
 		engagementScore = 30
 	}
 	score += engagementScore
-	if engagementScore > 0 {
-		reasons = append(reasons, "engagement")
-	}
 
 	// 3. 内容在发布后 24 小时内获得新鲜度加分，之后不再加分。
-	ageHours := now.Sub(candidate.PublishedAt).Hours()
+	ageHours := now.Sub(publishedAt).Hours()
 	if ageHours < 0 {
 		ageHours = 0
 	}
 	if ageHours < 24 {
 		fresh := 10 * (1 - ageHours/24)
 		score += fresh
-		reasons = append(reasons, "fresh_content")
 	}
 
-	return RecommendationEntry{
-		VideoID:      candidate.VideoID,
-		Score:        score,
-		Reasons:      reasons,
-		LikeCount:    engagement.LikeCount,
-		CommentCount: engagement.CommentCount,
-		ViewCount:    views,
-	}
+	return score
 }
 
 // log2 让推荐公式直接使用业务中常见的对数写法。
@@ -159,8 +144,8 @@ type RecommendCandidate struct {
 	PublishedAt time.Time
 }
 
-// ViewerInterest 将当前用户的关注、点赞和评论行为汇总为作者 ID 集合。
-type ViewerInterest struct {
+// ViewerAuthorInterestSets 按关注、点赞和评论行为保存当前用户感兴趣的作者 ID 集合。
+type ViewerAuthorInterestSets struct {
 	// FollowedAuthorIDs 是用户关注的作者 ID 集合。
 	FollowedAuthorIDs map[int64]struct{}
 	// LikedAuthorIDs 是用户点赞过其视频的作者 ID 集合。
@@ -190,7 +175,7 @@ type RecommendationItem struct {
 // RecommendFeedRepository 聚合推荐候选、用户兴趣、会话榜读写和视频回填能力。
 type RecommendFeedRepository interface {
 	RecentPublished(ctx context.Context, since time.Time, limit int) ([]RecommendCandidate, error)
-	ViewerInterest(ctx context.Context, viewerID int64) (ViewerInterest, error)
+	AuthorInterestSets(ctx context.Context, viewerID int64) (ViewerAuthorInterestSets, error)
 	VideosByIDs(ctx context.Context, ids []int64) ([]FeedVideo, error)
 	// Reset 用本次计算结果替换指定会话榜单。
 	Reset(ctx context.Context, userID int64, sessionID string, entries []RecommendationEntry) error

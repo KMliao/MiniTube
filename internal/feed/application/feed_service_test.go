@@ -79,7 +79,7 @@ func (f *feedTestHotRepository) Rebuild(_ context.Context, entries []domain.HotR
 
 type feedTestRecommendRepository struct {
 	candidates []domain.RecommendCandidate
-	interest   domain.ViewerInterest
+	interest   domain.ViewerAuthorInterestSets
 	videos     []domain.FeedVideo
 	saved      []domain.RecommendationEntry
 	more       bool
@@ -90,7 +90,7 @@ func (f *feedTestRecommendRepository) RecentPublished(_ context.Context, _ time.
 	return append([]domain.RecommendCandidate(nil), f.candidates...), nil
 }
 
-func (f *feedTestRecommendRepository) ViewerInterest(context.Context, int64) (domain.ViewerInterest, error) {
+func (f *feedTestRecommendRepository) AuthorInterestSets(context.Context, int64) (domain.ViewerAuthorInterestSets, error) {
 	return f.interest, nil
 }
 
