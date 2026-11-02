@@ -17,8 +17,8 @@ type FeedVideoResponse struct {
 	Status      string    `json:"status"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
-	// 匿名访问时为空并省略；已登录时明确返回 true 或 false。
-	LikedByMe    *bool `json:"liked_by_me,omitempty"`
+	// 无论是否登录都返回点赞状态；匿名请求固定为 false。
+	LikedByMe    bool  `json:"liked_by_me"`
 	LikeCount    int64 `json:"like_count"`
 	CommentCount int64 `json:"comment_count"`
 	ViewCount    int64 `json:"view_count"`

@@ -114,25 +114,19 @@ func main() {
 	userRepo := userinfra.NewUserRepository(db)
 	videoRepo := videoinfra.NewVideoRepository(db)
 	interactionRepo := interactioninfra.NewInteractionRepository(db)
+	feedVideoStatsRepository := feedinfra.NewFeedVideoStatsRepository(db, rdb)
 	followingRepo := feedinfra.NewFollowingFeedRepository(db)
-	feedVideoStats := feedinfra.NewFeedVideoStatsRepository(db)
-	hotStore := feedinfra.NewHotFeedStore(db)
-	ranking := feedinfra.NewRedisHotFeedRanking(rdb)
-	views := feedinfra.NewRedisHotViewCounter(rdb)
-	// 推荐流还需要读取MySQL候选/信号，读取Redis浏览量，并维护个人推荐会话榜。
-	// 这些infra换成Recommend自己的类型；当前数据口径一致，但不复用Hot的实例。
-	recommendStore := feedinfra.NewRecommendFeedStore(db)
-	recommendViews := feedinfra.NewRedisRecommendViewCounter(rdb)
-	recommendFeed := feedinfra.NewRedisRecommendationFeed(rdb)
+	hotFeedRepository := feedinfra.NewHotFeedRepository(db, rdb)
+	recommendFeedRepository := feedinfra.NewRecommendFeedRepository(db, rdb)
 	storageRepo := videoinfra.NewS3ObjectStorage(s3Client, cfg.Storage.Bucket)
 	videoCache := videoinfra.NewRedisVideoCache(rdb, cfg.Cache.VideoTTL, cfg.Cache.NotFoundTTL)
-	viewCounter := videoinfra.NewRedisViewCounter(rdb)
+	videoViewCounter := videoinfra.NewRedisViewCounter(rdb)
 	userSvc := userapp.NewUserService(userRepo, tokenManager)
-	videoSvc := videoapp.NewVideoService(videoRepo, storageRepo, cfg.Storage.PresignTTL, videoCache, viewCounter)
+	videoSvc := videoapp.NewVideoService(videoRepo, storageRepo, cfg.Storage.PresignTTL, videoCache, videoViewCounter)
 	// 在初始化社交行为application前先新建一个跨业务gate
 	gate := serviceGate{videos: videoRepo, users: userRepo}
 	interactionSvc := interactionapp.NewInteractionService(interactionRepo, gate)
-	feedSvc := feedapp.NewFeedService(followingRepo, feedVideoStats, hotStore, ranking, views, recommendStore, recommendViews, recommendFeed)
+	feedSvc := feedapp.NewFeedService(followingRepo, hotFeedRepository, recommendFeedRepository, feedVideoStatsRepository)
 	// 启动热榜定时刷新和转码任务outbox
 	backgroundCtx, cancelBackground := context.WithCancel(context.Background())
 	defer cancelBackground()

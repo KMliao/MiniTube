@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestFeedVideoResponseOmitsLikeStateForAnonymousViewer(t *testing.T) {
+func TestFeedVideoResponseIncludesFalseLikeStateForAnonymousViewer(t *testing.T) {
 	response := NewFeedVideoResponse(domain.FeedVideo{
 		ID: 7, LikeCount: 12, CommentCount: 4, ViewCount: 90,
 	})
@@ -18,8 +18,8 @@ func TestFeedVideoResponseOmitsLikeStateForAnonymousViewer(t *testing.T) {
 	if err := json.Unmarshal(encoded, &body); err != nil {
 		t.Fatalf("json.Unmarshal() error = %v", err)
 	}
-	if _, exists := body["liked_by_me"]; exists {
-		t.Fatalf("匿名响应不应包含 liked_by_me: %s", encoded)
+	if value, exists := body["liked_by_me"]; !exists || value != false {
+		t.Fatalf("匿名响应应明确返回 liked_by_me=false: %s", encoded)
 	}
 	if body["like_count"] != float64(12) || body["comment_count"] != float64(4) || body["view_count"] != float64(90) {
 		t.Fatalf("响应计数不正确: %s", encoded)
@@ -27,8 +27,7 @@ func TestFeedVideoResponseOmitsLikeStateForAnonymousViewer(t *testing.T) {
 }
 
 func TestFeedVideoResponseIncludesFalseLikeStateForLoggedInViewer(t *testing.T) {
-	liked := false
-	response := NewFeedVideoResponse(domain.FeedVideo{ID: 8, LikedByMe: &liked})
+	response := NewFeedVideoResponse(domain.FeedVideo{ID: 8, LikedByMe: false})
 	encoded, err := json.Marshal(response)
 	if err != nil {
 		t.Fatalf("json.Marshal() error = %v", err)

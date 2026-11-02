@@ -39,48 +39,32 @@ const (
 type FeedService struct {
 	// following 查询当前用户关注对象发布的视频。
 	following domain.FollowingFeedRepository
-	// videoStats 批量读取互动计数快照和当前用户的点赞关系。
+	// hot 提供热榜候选查询、榜单读写和视频回填能力。
+	hot domain.HotFeedRepository
+	// recommend 提供推荐候选、兴趣信号、会话榜读写和视频回填能力。
+	recommend domain.RecommendFeedRepository
+	// videoStats 由三条流共同使用，批量读取互动计数、浏览量和当前用户点赞状态。
 	videoStats domain.FeedVideoStatsStore
-	// views 批量读取热榜计分和关注流展示所需的浏览量。
-	views domain.HotViewCounter
-	// hotStore 查询热榜候选及按 ID 回填视频信息。
-	hotStore domain.HotFeedStore
-	// ranking 读取并替换 Redis 中保存的热榜。
-	ranking domain.HotFeedRanking
-	// recommendStore 查询推荐候选、用户兴趣和视频资料。
-	recommendStore domain.RecommendFeedStore
-	// recommendViews 批量读取推荐打分所需的浏览量快照。
-	recommendViews domain.RecommendationViewCounter
-	// recommendations 保存固定推荐会话榜单并按偏移量分页。
-	recommendations domain.RecommendationSessionRanking
 	// newSessionID 生成推荐会话 ID，可在测试中替换为固定值。
 	newSessionID func() (string, error)
 	// now 提供当前时间，可在测试中固定以验证分数衰减。
 	now func() time.Time
 }
 
-// NewFeedService 创建 Feed 服务并注入关注流、热榜和推荐流所需的能力。
+// NewFeedService 注入三条流各自的仓储，以及业务层统一使用的统计读取器。
 func NewFeedService(
 	following domain.FollowingFeedRepository,
+	hot domain.HotFeedRepository,
+	recommend domain.RecommendFeedRepository,
 	videoStats domain.FeedVideoStatsStore,
-	hotStore domain.HotFeedStore,
-	ranking domain.HotFeedRanking,
-	views domain.HotViewCounter,
-	recommendStore domain.RecommendFeedStore,
-	recommendViews domain.RecommendationViewCounter,
-	recommendations domain.RecommendationSessionRanking,
 ) *FeedService {
 	return &FeedService{
-		following:       following,
-		videoStats:      videoStats,
-		hotStore:        hotStore,
-		ranking:         ranking,
-		views:           views,
-		recommendStore:  recommendStore,
-		recommendViews:  recommendViews,
-		recommendations: recommendations,
-		newSessionID:    newRecommendSessionID,
-		now:             time.Now,
+		following:    following,
+		hot:          hot,
+		recommend:    recommend,
+		videoStats:   videoStats,
+		newSessionID: newRecommendSessionID,
+		now:          time.Now,
 	}
 }
 
@@ -127,45 +111,40 @@ func (s *FeedService) Following(ctx context.Context, userID int64, cursor int64,
 	for _, video := range page.Items {
 		ids = append(ids, video.ID)
 	}
-	engagement, err := s.videoStats.Engagement(ctx, ids)
+	engagementByVideoID, err := s.videoStats.EngagementCounts(ctx, ids)
 	if err != nil {
 		return nil, fmt.Errorf("读取关注流视频互动总数: %w", err)
 	}
-	views, err := s.views.ViewCounts(ctx, ids)
+	viewCounts, err := s.videoStats.ViewCounts(ctx, ids)
 	if err != nil {
 		return nil, fmt.Errorf("读取关注流视频浏览量: %w", err)
 	}
-	videoRefs := make([]*domain.FeedVideo, 0, len(page.Items))
 	for i := range page.Items {
 		video := &page.Items[i]
-		stats := engagement[video.ID]
+		stats := engagementByVideoID[video.ID]
 		video.LikeCount = stats.LikeCount
 		video.CommentCount = stats.CommentCount
-		video.ViewCount = views[video.ID]
-		videoRefs = append(videoRefs, video)
+		video.ViewCount = viewCounts[video.ID]
 	}
 	// 4. 只对非空当前页读取用户点赞关系，避免空页发起无效查询。
-	if len(videoRefs) > 0 {
+	if len(page.Items) > 0 {
 		likedIDs, err := s.videoStats.LikedVideoIDs(ctx, userID, ids)
 		if err != nil {
 			return nil, fmt.Errorf("读取用户%d对关注流视频的点赞状态: %w", userID, err)
 		}
-		for _, video := range videoRefs {
-			liked := false
-			if _, ok := likedIDs[video.ID]; ok {
-				liked = true
-			}
-			video.LikedByMe = &liked
+		for i := range page.Items {
+			_, liked := likedIDs[page.Items[i].ID]
+			page.Items[i].LikedByMe = liked
 		}
 	}
 	return page, nil
 }
 
-// Hot 读取当前热榜视频，并附加榜单快照及可选的当前用户点赞状态。
-// 流程：读取榜单 -> 批量回填视频 -> 附加计数快照 -> 按需查询点赞状态。
+// Hot 读取当前热榜视频，并附加榜单计数快照和当前用户点赞状态。
+// 流程：读取榜单 -> 批量回填视频 -> 附加计数快照 -> 查询或默认设置点赞状态。
 func (s *FeedService) Hot(ctx context.Context, viewerID *int64) ([]domain.HotItem, error) {
 	// 1. 从排名存储读取热榜视频 ID、分数和对应的计数快照。
-	entries, err := s.ranking.Top(ctx)
+	entries, err := s.hot.Top(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("获取Redis热榜失败:%w", err)
 	}
@@ -175,7 +154,7 @@ func (s *FeedService) Hot(ctx context.Context, viewerID *int64) ([]domain.HotIte
 	for _, v := range entries {
 		ids = append(ids, v.VideoID)
 	}
-	feedVideos, err := s.hotStore.VideosByIDs(ctx, ids)
+	feedVideos, err := s.hot.VideosByIDs(ctx, ids)
 	if err != nil {
 		return nil, fmt.Errorf("将视频id回源为feedvideo失败:%w", err)
 	}
@@ -197,70 +176,78 @@ func (s *FeedService) Hot(ctx context.Context, viewerID *int64) ([]domain.HotIte
 			Score: entry.Score,
 		})
 	}
-	videoRefs := make([]*domain.FeedVideo, 0, len(hotVideos))
-	for i := range hotVideos {
-		videoRefs = append(videoRefs, &hotVideos[i].Video)
-	}
-	// 4. 登录用户批量查询点赞关系；匿名请求保留 nil，由响应转换层省略字段。
-	if viewerID == nil {
-		for _, video := range videoRefs {
-			video.LikedByMe = nil
+	// 4. 登录用户批量查询点赞关系；匿名用户跳过数据库查询，默认保留 false。
+	// 声明一个空的视频id哈希表，如果用户登录了，那么会去查数据库，这个表会被替换掉，内部会有用户喜欢的视频id键值对（也有可能还是空的假如这一批视频都没被用户点过赞）
+	// 如果没登录，那就不查数据库，让它保持为空的状态
+	// 然后再拿每个视频id去访问这个哈希表，如果能访问到，LikedByMe设置为true，否则false
+	var likedIDs map[int64]struct{}
+	if viewerID != nil && len(hotVideos) > 0 {
+		// 打包视频id集合
+		videoIDs := make([]int64, 0, len(hotVideos))
+		for _, item := range hotVideos {
+			videoIDs = append(videoIDs, item.Video.ID)
 		}
-	} else if len(videoRefs) > 0 {
-		ids := make([]int64, 0, len(videoRefs))
-		for _, video := range videoRefs {
-			ids = append(ids, video.ID)
-		}
-		likedIDs, err := s.videoStats.LikedVideoIDs(ctx, *viewerID, ids)
+		// 批量查询是否被用户点过赞
+		likedIDs, err = s.videoStats.LikedVideoIDs(ctx, *viewerID, videoIDs)
 		if err != nil {
 			return nil, fmt.Errorf("读取用户%d对热榜视频的点赞状态: %w", *viewerID, err)
 		}
-		for _, video := range videoRefs {
-			liked := false
-			if _, ok := likedIDs[video.ID]; ok {
-				liked = true
-			}
-			video.LikedByMe = &liked
+	}
+	for i := range hotVideos {
+		// 命中点赞id集合就设置为true，否则false
+		_, ok := likedIDs[hotVideos[i].Video.ID]
+		if ok {
+			hotVideos[i].Video.LikedByMe = true
+		}
+		if !ok {
+			hotVideos[i].Video.LikedByMe = false
 		}
 	}
 	return hotVideos, nil
 }
 
 // RefreshHot 重新计算热榜并替换当前排名结果。
-// 流程：查询近七天候选 -> 读取浏览量 -> 计算和排序分数 -> 截取榜单并写入排名存储。
+// 流程：查询近七天候选 -> 批量读取互动数和浏览量 -> 计算并排序分数 -> 截取榜单并写入排名存储。
 func (s *FeedService) RefreshHot(ctx context.Context) error {
 	// 1. 查询最近七天内发布的候选视频及数据库中的互动计数。
 	since := s.now().Add(-hotWindowDays * 24 * time.Hour)
-	candidates, err := s.hotStore.RecentPublished(ctx, since, hotCandidateLimit)
+	candidates, err := s.hot.RecentPublished(ctx, since, hotCandidateLimit)
 	if err != nil {
 		return fmt.Errorf("获取热榜候选视频: %w", err)
 	}
-	// 2. 批量读取候选视频的浏览量快照。
+	// 2. 通过共享统计仓储批量读取候选视频的点赞数和评论数。
 	ids := make([]int64, 0, len(candidates))
 	for _, candidate := range candidates {
 		ids = append(ids, candidate.VideoID)
 	}
-	views, err := s.views.ViewCounts(ctx, ids)
+	engagementByVideoID, err := s.videoStats.EngagementCounts(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("读取热榜候选视频的互动计数: %w", err)
+	}
+
+	// 3. 通过共享 Redis 计数器批量读取候选视频的浏览量。
+	viewCounts, err := s.videoStats.ViewCounts(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("读取候选视频的浏览量: %w", err)
 	}
-	// 3. 根据互动计数、浏览量和发布时间计算分数，确定排序并截取榜单容量。
+	// 4. 根据互动计数、浏览量和发布时间计算分数，确定排序并截取榜单容量。
 	now := s.now()
 	entries := make([]domain.HotRankingEntry, 0, len(candidates))
 	for _, candidate := range candidates {
+		counts := engagementByVideoID[candidate.VideoID]
 		score := domain.HotScore(
-			views[candidate.VideoID],
-			candidate.Likes,
-			candidate.Comments,
+			viewCounts[candidate.VideoID],
+			counts.LikeCount,
+			counts.CommentCount,
 			candidate.PublishedAt,
 			now,
 		)
 		entries = append(entries, domain.HotRankingEntry{
 			VideoID:      candidate.VideoID,
 			Score:        score,
-			LikeCount:    candidate.Likes,
-			CommentCount: candidate.Comments,
-			ViewCount:    views[candidate.VideoID],
+			LikeCount:    counts.LikeCount,
+			CommentCount: counts.CommentCount,
+			ViewCount:    viewCounts[candidate.VideoID],
 		})
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
@@ -272,8 +259,8 @@ func (s *FeedService) RefreshHot(ctx context.Context) error {
 	if len(entries) > hotBoardSize {
 		entries = entries[:hotBoardSize]
 	}
-	// 4. 将新榜单交给排名存储原子替换当前结果。
-	if err := s.ranking.Rebuild(ctx, entries); err != nil {
+	// 5. 将新榜单交给排名存储原子替换当前结果。
+	if err := s.hot.Rebuild(ctx, entries); err != nil {
 		return fmt.Errorf("更新Hot榜单: %w", err)
 	}
 	return nil
@@ -348,9 +335,9 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 		}
 		sessionID = id
 
-		// 1.2 读取时间窗口内的候选、浏览量快照和当前用户兴趣。
+		// 1.2 读取时间窗口内的候选视频基础信息。
 		since := s.now().Add(-recommendWindowDays * 24 * time.Hour)
-		candidates, err := s.recommendStore.RecentPublished(ctx, since, recommendCandidateLimit)
+		candidates, err := s.recommend.RecentPublished(ctx, since, recommendCandidateLimit)
 		if err != nil {
 			return nil, fmt.Errorf("获取推荐候选视频: %w", err)
 		}
@@ -358,16 +345,24 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 		for _, candidate := range candidates {
 			ids = append(ids, candidate.VideoID)
 		}
-		views, err := s.recommendViews.ViewCounts(ctx, ids)
+
+		// 1.3 通过共享统计仓储和 Redis 计数器批量读取互动数与浏览量。
+		engagementByVideoID, err := s.videoStats.EngagementCounts(ctx, ids)
+		if err != nil {
+			return nil, fmt.Errorf("读取推荐候选视频的互动计数: %w", err)
+		}
+		viewCounts, err := s.videoStats.ViewCounts(ctx, ids)
 		if err != nil {
 			return nil, fmt.Errorf("读取推荐候选视频浏览量: %w", err)
 		}
-		interest, err := s.recommendStore.ViewerInterest(ctx, userID)
+
+		// 1.4 查询用于推荐打分的当前用户兴趣信号。
+		interest, err := s.recommend.ViewerInterest(ctx, userID)
 		if err != nil {
 			return nil, fmt.Errorf("读取用户%d的兴趣信号: %w", userID, err)
 		}
 
-		// 1.3 排除用户自己的作品，为剩余候选计算分数并确定排序。
+		// 1.5 排除用户自己的作品，为剩余候选计算分数并确定排序。
 		entries := make([]domain.RecommendationEntry, 0, len(candidates))
 		for _, candidate := range candidates {
 			// 过滤当前用户自己的作品，避免推荐给作者本人。
@@ -376,7 +371,8 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 			}
 			entries = append(entries, domain.RecommendScore(
 				candidate,
-				views[candidate.VideoID],
+				viewCounts[candidate.VideoID],
+				engagementByVideoID[candidate.VideoID],
 				interest,
 				s.now(),
 			))
@@ -392,8 +388,8 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 		if len(entries) == 0 {
 			return &RecommendPage{}, nil
 		}
-		// 1.4 固定本次计算结果，使后续翻页复用相同顺序和推荐理由。
-		if err := s.recommendations.Reset(ctx, userID, sessionID, entries); err != nil {
+		// 1.6 固定本次计算结果，使后续翻页复用相同顺序和推荐理由。
+		if err := s.recommend.Reset(ctx, userID, sessionID, entries); err != nil {
 			return nil, fmt.Errorf("保存推荐会话: %w", err)
 		}
 	} else {
@@ -410,7 +406,7 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 	}
 
 	// 2. 从固定的推荐会话榜单中读取当前页。
-	entries, hasMore, err := s.recommendations.Page(ctx, userID, sessionID, offset, limit)
+	entries, hasMore, err := s.recommend.Page(ctx, userID, sessionID, offset, limit)
 	if err != nil {
 		return nil, fmt.Errorf("读取推荐会话分页: %w", err)
 	}
@@ -419,7 +415,7 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 	for _, entry := range entries {
 		ids = append(ids, entry.VideoID)
 	}
-	videos, err := s.recommendStore.VideosByIDs(ctx, ids)
+	videos, err := s.recommend.VideosByIDs(ctx, ids)
 	if err != nil {
 		return nil, fmt.Errorf("推荐流按视频ID回源: %w", err)
 	}
@@ -444,26 +440,19 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 			Reasons: entry.Reasons,
 		})
 	}
-	videoRefs := make([]*domain.FeedVideo, 0, len(items))
-	for i := range items {
-		videoRefs = append(videoRefs, &items[i].Video)
-	}
 	// 4. 批量查询当前页视频对当前用户的点赞状态，不改写会话中的计数快照。
-	if len(videoRefs) > 0 {
-		likedVideoIDs := make([]int64, 0, len(videoRefs))
-		for _, video := range videoRefs {
-			likedVideoIDs = append(likedVideoIDs, video.ID)
+	if len(items) > 0 {
+		likedVideoIDs := make([]int64, 0, len(items))
+		for _, item := range items {
+			likedVideoIDs = append(likedVideoIDs, item.Video.ID)
 		}
 		likedIDs, err := s.videoStats.LikedVideoIDs(ctx, userID, likedVideoIDs)
 		if err != nil {
 			return nil, fmt.Errorf("读取用户%d对推荐视频的点赞状态: %w", userID, err)
 		}
-		for _, video := range videoRefs {
-			liked := false
-			if _, ok := likedIDs[video.ID]; ok {
-				liked = true
-			}
-			video.LikedByMe = &liked
+		for i := range items {
+			_, liked := likedIDs[items[i].Video.ID]
+			items[i].Video.LikedByMe = liked
 		}
 	}
 

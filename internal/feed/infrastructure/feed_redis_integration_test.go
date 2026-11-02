@@ -47,7 +47,8 @@ func TestRedisHotRankingSnapshotIntegration(t *testing.T) {
 	client := redisIntegrationClient(t)
 	ctx := context.Background()
 	key := fmt.Sprintf("test:feed:hot:%d", time.Now().UnixNano())
-	ranking := &RedisHotFeedRanking{rdb: client, key: key}
+	ranking := NewHotFeedRepository(nil, client)
+	ranking.key = key
 	t.Cleanup(func() { _ = client.Del(ctx, key, key+":building").Err() })
 
 	want := domain.HotRankingEntry{
@@ -83,7 +84,7 @@ func TestRedisRecommendationSnapshotIntegration(t *testing.T) {
 	userID := time.Now().UnixNano()
 	sessionID := fmt.Sprintf("%032x", uint64(time.Now().UnixNano()))
 	key := recommendKey(userID, sessionID)
-	repository := NewRedisRecommendationFeed(client)
+	repository := NewRecommendFeedRepository(nil, client)
 	t.Cleanup(func() { _ = client.Del(ctx, key, key+":building").Err() })
 
 	want := domain.RecommendationEntry{
@@ -115,7 +116,7 @@ func TestRedisRecommendationSnapshotIntegration(t *testing.T) {
 	}
 }
 
-func TestRedisViewCounterUsesSameUnversionedKeyForWriteAndRead(t *testing.T) {
+func TestRedisFeedStatsRepositoryReadsViewsFromSharedUnversionedKey(t *testing.T) {
 	client := redisIntegrationClient(t)
 	ctx := context.Background()
 	videoID := time.Now().UnixNano()
@@ -123,20 +124,16 @@ func TestRedisViewCounterUsesSameUnversionedKeyForWriteAndRead(t *testing.T) {
 	t.Cleanup(func() { _ = client.ZRem(ctx, viewKey, member).Err() })
 
 	writer := videoinfra.NewRedisViewCounter(client)
-	readers := []domain.HotViewCounter{
-		NewRedisHotViewCounter(client),
-		NewRedisRecommendViewCounter(client),
-	}
+	// 三条 Feed 流通过同一个浏览量读取器读取视频域维护的 Redis 计数。
+	statsRepository := NewFeedVideoStatsRepository(nil, client)
 	if err := writer.IncrView(ctx, videoID); err != nil {
 		t.Fatalf("IncrView() error = %v", err)
 	}
-	for _, reader := range readers {
-		counts, err := reader.ViewCounts(ctx, []int64{videoID})
-		if err != nil {
-			t.Fatalf("ViewCounts() error = %v", err)
-		}
-		if counts[videoID] != 1 {
-			t.Fatalf("浏览量读写 key 不一致，video %d 的计数 = %d", videoID, counts[videoID])
-		}
+	counts, err := statsRepository.ViewCounts(ctx, []int64{videoID})
+	if err != nil {
+		t.Fatalf("ViewCounts() error = %v", err)
+	}
+	if counts[videoID] != 1 {
+		t.Fatalf("浏览量读写 key 不一致，video %d 的计数 = %d", videoID, counts[videoID])
 	}
 }
