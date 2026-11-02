@@ -400,7 +400,8 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 			if _, ok := authorInterestSets.CommentedAuthorIDs[candidate.UserID]; ok {
 				reasons = append(reasons, "commented_author")
 			}
-			if views > 0 || engagement.LikeCount > 0 || engagement.CommentCount > 0 {
+			// 只有点赞或评论达到一定数量才显示“互动较多”；浏览量是曝光，不单独触发此理由。
+			if engagement.LikeCount > 100 || engagement.CommentCount > 10 {
 				reasons = append(reasons, "engagement")
 			}
 			ageHours := now.Sub(candidate.PublishedAt).Hours()
