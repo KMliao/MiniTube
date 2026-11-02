@@ -11,71 +11,70 @@ import (
 	"time"
 )
 
+// VideoService 协调视频资料、对象存储、缓存和播放统计相关操作。
 type VideoService struct {
+	// repo 提供视频资料和转码 outbox 事件的持久化能力。
 	repo domain.VideoRepository
-	// M04新增对象存储和临时URL有效时间
-	storage    domain.ObjectStorage
+	// storage 提供分片上传、对象查询和临时 URL 签发能力。
+	storage domain.ObjectStorage
+	// presignTTL 是本服务签发的临时上传、播放和封面 URL 的有效期。
 	presignTTL time.Duration
-	// M06新增三个成员：singleflight合并api请求/cache视频缓存/视频浏览量统计
-	sf    singleflight.Group
+	// sf 合并同一进程内针对同一视频的并发缓存未命中请求。
+	sf singleflight.Group
+	// cache 缓存视频详情和短期不存在结果，减少重复回源。
 	cache domain.VideoDetailCache
+	// views 记录成功签发播放 URL 后产生的视频浏览量。
 	views domain.ViewCounter
 }
 
+// NewVideoService 创建视频应用服务，并为无效的临时 URL 有效期设置默认值。
 func NewVideoService(repo domain.VideoRepository, storage domain.ObjectStorage, presignTTL time.Duration, cache domain.VideoDetailCache, views domain.ViewCounter) *VideoService {
-	// 做一下临时有效时间的校验
+	// 临时 URL 有效期必须为正数，否则使用默认的 15 分钟。
 	if presignTTL <= 0 {
 		presignTTL = time.Minute * 15
 	}
 	return &VideoService{
-		repo: repo,
-		// 注入对象存储和临时有效时间
+		repo:       repo,
 		storage:    storage,
 		presignTTL: presignTTL,
-		// 注入视频缓存和视频浏览量
-		// singleflight不用注入，零值就可以用了
-		cache: cache,
-		views: views,
+		cache:      cache,
+		views:      views,
 	}
 }
 
-// 上面都是User做过的事情了，Video这里多一个业务约束：页大小
-// 如果前端要求的页大小超出限制，就返回最大上限
+// defaultPageSize 和 maxPageSize 限制视频列表的默认页大小与最大页大小。
 var (
 	defaultPageSize = 20
 	maxPageSize     = 50
-	// M04再多两个业务约束
-	// S3支持的最大分片号为1...10000，客户端给的必须在这个范围内
+	// maxPartNumber 是对象存储允许的最大分片序号。
 	maxPartNumber = 10000
-	// 每次请求签发URL允许的数量限制
+	// maxPartURLsPerCall 限制单次签发的上传分片 URL 数量。
 	maxPartURLsPerCall = 100
 )
 
-// 下面是业务逻辑
-
-// 创建一条视频并新建一个上传任务，客户端后续通过临时URL直连对象存储分片上传视频
-// 参数不应该传*model.Video，要创建一个视频，怎么会有*model.Video，应该传入所有需要的信息，然后构造*model.Video入库并返回给上层
+// CreateUpload 创建视频记录并初始化对象存储分片上传会话。
+// 流程：生成对象 key -> 创建分片会话 -> 组装 uploading 视频 -> 保存视频记录。
 func (s *VideoService) CreateUpload(ctx context.Context, userID int64, title, description string) (*domain.Video, error) {
-	// 先来一个随机key
+	// 1. 生成源视频对象 key，作为本次上传的唯一存储位置。
 	objectKey, err := domain.NewSourceObjectKey()
 	if err != nil {
 		return nil, fmt.Errorf("生成对象存储Key:%w", err)
 	}
-	// 再跟对象存储要一个上传会话，拿到上传任务id
+	// 2. 在对象存储中创建分片上传会话并取得会话 ID。
 	uploadID, err := s.storage.CreateMultipartUpload(ctx, objectKey)
 	if err != nil {
 		return nil, fmt.Errorf("创建上传任务:%w", err)
 	}
+	// 3. 组装初始状态为 uploading 的视频记录，并持久化。
 	video := &domain.Video{
 		Title:           title,
 		Description:     description,
 		UserID:          userID,
 		ObjectKey:       objectKey,
 		StorageUploadID: uploadID,
-		// 乐观锁计数从1开始
+		// 新建记录的乐观锁版本从 1 开始。
 		Version: 1,
-		// 初始状态为uploading
-		Status: domain.StatusUploading,
+		Status:  domain.StatusUploading,
 	}
 	if err := s.repo.Create(ctx, video); err != nil {
 		return nil, fmt.Errorf("创建视频:%w", err)
@@ -83,33 +82,23 @@ func (s *VideoService) CreateUpload(ctx context.Context, userID int64, title, de
 	return video, nil
 }
 
-// 按id拿一个视频，先访问redis，命中不了再访问数据库然后回写redis（cache-aside）
-// 完整流程：缓存查询 →（miss 时合并回源）→ MySQL（同一进程内并发miss同一个id时singleflight合并，只请求一次数据库） → 回填缓存 → 热门计数
+// Get 按视频 ID 查询可见视频，优先使用缓存并合并并发回源请求。
+// 流程：读缓存 -> 处理命中或负缓存 -> singleflight 合并回源 -> 二次查缓存 -> 查库并回填缓存。
 func (s *VideoService) Get(ctx context.Context, id int64) (*domain.Video, error) {
-	// 读缓存，根据err的状态决定怎么走
+	// 1. 先读取缓存；命中详情或负缓存时立即返回，缓存错误则记录后继续回源。
 	cached, err := s.cache.Get(ctx, id)
 	switch {
 	case errors.Is(err, domain.ErrCacheMiss):
-		// 未命中缓存，什么都不做，后续的处理会自然访问数据库写入redis
 	case errors.Is(err, domain.ErrCachedNotFound):
-		// 命中负缓存，即短时间内这个id被确认过不存在，直接返回视频不存在的领域错误
-		// 作用是防缓存穿透，恶意扫描不存在的id不会穿透到数据库
 		return nil, domain.ErrVideoNotFound
 	case err == nil:
-		// 正常命中缓存，返回缓存但不增加浏览量，只有签发播放URL时增加浏览量
 		return cached, nil
 	default:
 		slog.Warn("视频缓存读取失败", "video_id", id, "error", err)
 	}
-	// 能到这里说明缓存没命中（又分视频存在和视频不存在的情况）
-	// singleflight请求合并，同一进程内并发miss同一个id时，只有第一个线程真正查DB，其余共享它的结果
-	// 同一个进程内，相同key的并发请求会被sf合并成一次函数调用
-	// 重点是key和函数调用，都要我们提供
-	// key按视频id走，可以自然把同一个视频的请求合并
-	// 函数调用负责：再查一次缓存->访问数据库拿视频->写视频缓存/负缓存->返回视频
-	// 浏览量+1放在外面，不然相当于同一个视频访问了N次，但是只加了1次浏览量
+	// 2. 合并同一视频的并发缓存未命中；浏览量不在此处增加，避免并发请求被合并后少计数。
 	v, err, _ := s.sf.Do(fmt.Sprintf("video:%d", id), func() (interface{}, error) {
-		// 再查一次缓存，合并等待期间缓存可能已被并发请求回填，如果已经有了就不用查DB了
+		// 3. 等待期间可能已有请求回填缓存，因此回源前再次检查缓存。
 		cached, err := s.cache.Get(ctx, id)
 		if err == nil {
 			return cached, nil
@@ -117,10 +106,9 @@ func (s *VideoService) Get(ctx context.Context, id int64) (*domain.Video, error)
 		if errors.Is(err, domain.ErrCachedNotFound) {
 			return nil, domain.ErrVideoNotFound
 		}
-		// 未命中就查数据库
+		// 4. 缓存仍未命中时查询数据库；不存在的视频写入负缓存。
 		video, err := s.repo.FindByID(ctx, id)
 		if err != nil {
-			// 进一步判断是不是视频不存在，若视频不存在则写一份负缓存标记它
 			if errors.Is(err, domain.ErrVideoNotFound) {
 				if putErr := s.cache.PutNotFound(ctx, id); putErr != nil {
 					return nil, domain.ErrVideoNotFound
@@ -128,11 +116,10 @@ func (s *VideoService) Get(ctx context.Context, id int64) (*domain.Video, error)
 			}
 			return nil, fmt.Errorf("查找视频 %d: %w", id, err)
 		}
-		// 拿到视频后判断一下是不是发布状态，只有发布状态可以被Get到和被写入redis
+		// 5. 仅允许已发布状态进入详情缓存并返回给调用方。
 		if !domain.IsPublished(video.Status) {
 			return nil, domain.ErrVideoNotFound
 		}
-		// 回写redis
 		if putErr := s.cache.Put(ctx, id, video); putErr != nil {
 			slog.Warn("写入视频缓存失败", "video_id", id, "error", putErr)
 		}
@@ -141,73 +128,59 @@ func (s *VideoService) Get(ctx context.Context, id int64) (*domain.Video, error)
 	if err != nil {
 		return nil, fmt.Errorf("singleflight合并请求失败:%w", err)
 	}
-	// singleflight回来的值是any类型，要做一个断言转成视频类型
+	// 6. 校验 singleflight 返回类型并返回视频详情。
 	video, ok := v.(*domain.Video)
 	if !ok {
-		// 成功路径一定是视频，不ok不可能出现，按404兜底
 		return nil, domain.ErrVideoNotFound
 	}
 	return video, nil
 }
 
-// 浏览量的写入点，每次申请临时播放URL完成就浏览 +1，一个小工具函数，在Get中被使用
-func (s *VideoService) countView(ctx context.Context, id int64) {
-	if err := s.views.IncrView(ctx, id); err != nil {
-		slog.Warn("增加浏览量失败", "video_id", id, "error", err)
-	}
-}
-
-// 获取一页的视频数据（这里是上面定义的页大小限制发挥作用的地方）
-// 但是先定义一个分页的业务形状
-// 为什么不在dto里？因为dto只能handler用，service不应该涉及任何跟http相关的东西，所以只能放这里
+// VideoPage 表示视频游标分页的结果。
 type VideoPage struct {
 	Items      []domain.Video
 	NextCursor int64
 	HasMore    bool
 }
 
-// M04下，查询一页视频时只有状态为uploaded的视频才会被查到，直接由infrastructure实现中加一个where来保证
-// 而Get/Update/Delete一个视频时由application判断视频是不是处在domain.StatusUploaded状态
-// 为什么？因为Infrastructure中的List只服务于拿一页状态为uploaded的视频的业务操作
-// 而Get/Update/Delete所使用的比如FindByID方法必须要能拿到任何状态的视频，它不只是服务于这种只要求视频可用的业务操作
+// List 按游标查询一页视频，并返回下一页游标和是否还有后续数据。
+// 流程：校验游标和页大小 -> 查询 limit+1 条记录 -> 裁剪并组装分页结果。
 func (s *VideoService) List(ctx context.Context, cursor int64, limit int) (*VideoPage, error) {
-	// 额外判断一下游标合不合法, 不合法就翻译上抛
-	// 其实翻译错误这个应该放在repo中，但这个是前端传入造成的错误，并非数据库类型的错误，所以还是放在这里吧
+	// 1. 校验客户端游标，并将页大小限制在默认值和最大值之间。
 	if cursor < 0 {
 		return nil, domain.ErrVideoCursorInvalid
 	}
-	// 如果前端没传limit或者传了一个非法limit，就换成default或者max
 	if limit <= 0 {
 		limit = defaultPageSize
 	} else if limit > maxPageSize {
 		limit = maxPageSize
 	}
+	// 2. 查询 limit+1 条视频，额外一条用于判断是否还有下一页。
 	videos, err := s.repo.List(ctx, cursor, limit)
 	if err != nil {
 		return nil, fmt.Errorf("查找视频分页数据失败:%w", err)
 	}
+	// 3. 裁掉判断用的多余记录，并根据本页最后一条视频生成游标。
 	var page VideoPage
 	if len(videos) > limit {
-		// 如果返回的数据长度>limit(其实就是limit+1)，则裁掉最后一个数据，这个也是hasmore赋值的依据
 		videos = videos[:len(videos)-1]
 		page.Items = videos
 		page.HasMore = true
 		page.NextCursor = videos[len(videos)-1].ID
 	} else {
-		// 说明不够一页的数据(或者为空), 那就不裁掉，且游标取最后(或0)，hasmore设置为false
-		// 特别要注意空切片的情况，很常见！！
 		page.Items = videos
 		page.HasMore = false
 		if len(videos) != 0 {
 			page.NextCursor = videos[len(videos)-1].ID
 		}
-		// 不用写else分支，因为NextCursor int64的零值就是我们要的“0”
 	}
 	return &page, nil
 }
 
-// ListReadyByUser 获取指定用户的全部 ready 视频，状态和用户范围由 repository 查询保证。
+// ListReadyByUser 查询指定用户发布完成的全部视频。
+// 流程：按用户 ID 查询 ready 视频 -> 返回查询结果。
 func (s *VideoService) ListReadyByUser(ctx context.Context, userID int64) ([]domain.Video, error) {
+	// 1. 由仓储同时限定用户 ID 和 ready 状态。
 	videos, err := s.repo.ListReadyByUser(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("获取用户%d的ready视频列表: %w", userID, err)
@@ -215,46 +188,42 @@ func (s *VideoService) ListReadyByUser(ctx context.Context, userID int64) ([]dom
 	return videos, nil
 }
 
-// 更新视频
-// 流程：查出来 + 验owner权限 + 改 + 落库
-// 注意，需要修改的字段以指针类型传入(判断是不是nil来区分是没传还是传了个零值)，额外传入视频id和用户id用来定位视频和验证权限
+// Update 更新视频标题或描述，并在保存成功后清除详情缓存。
+// 流程：查询视频 -> 校验所有权和状态 -> 应用非 nil 字段 -> 保存 -> 清除缓存。
 func (s *VideoService) Update(ctx context.Context, userID, videoID int64, title, description *string) (*domain.Video, error) {
-	// 先查出来
+	// 1. 查询视频并确认调用用户拥有该视频。
 	video, err := s.repo.FindByID(ctx, videoID)
 	if err != nil {
 		return nil, fmt.Errorf("更新前查找视频:%w", err)
 	}
-	// 验证是不是视频持有者, 不匹配就翻译上抛
 	if userID != video.UserID {
 		return nil, domain.ErrNotVideoOwner
 	}
-	// 不是uploaded状态的视频不能改
-	// M05更换为已发布（uploaded/processing/ready）的视频都能改元数据
+	// 2. 仅允许 uploaded、processing 或 ready 状态的视频修改元数据。
 	if !domain.IsPublished(video.Status) {
 		return nil, domain.ErrInvalidUploadStatus
 	}
-	// 改动所有非nil的字段
+	// 3. 只更新调用方实际提供的字段，nil 表示保持原值。
 	if title != nil {
 		video.Title = *title
 	}
 	if description != nil {
 		video.Description = *description
 	}
-	// 入库，内部有乐观锁保证一致性
+	// 4. 保存修改并失效缓存；缓存失效失败只记录日志，不回滚已保存的数据。
 	if err := s.repo.Save(ctx, video); err != nil {
-		// 错误上抛，handler中负责翻译成409
 		return nil, fmt.Errorf("更新视频:%w", err)
 	}
-	// 更新和删除都要删除redis中视频对应的缓存，下次再访问视频自然更新
 	if err := s.cache.Invalidate(ctx, video.ID); err != nil {
 		slog.Warn("删除视频缓存失败", "video_id", video.ID, "error", err)
 	}
 	return video, nil
 }
 
-// 删除视频
-// 跟更新几乎一样，也要验证权限
+// Delete 删除允许删除的视频，并清除对应详情缓存。
+// 流程：查询视频 -> 校验所有权和可删除状态 -> 删除记录 -> 清除缓存。
 func (s *VideoService) Delete(ctx context.Context, userID, videoID int64) error {
+	// 1. 查询视频并确认调用用户拥有该视频。
 	video, err := s.repo.FindByID(ctx, videoID)
 	if err != nil {
 		return fmt.Errorf("删除前查找视频:%w", err)
@@ -262,51 +231,43 @@ func (s *VideoService) Delete(ctx context.Context, userID, videoID int64) error 
 	if userID != video.UserID {
 		return domain.ErrNotVideoOwner
 	}
-	// M05换成专门的函数判断能不能删
+	// 2. 根据领域状态规则拒绝删除不可删除的视频。
 	if !domain.CanDelete(video.Status) {
 		return domain.ErrInvalidUploadStatus
 	}
+	// 3. 删除视频记录并清除缓存；缓存清理失败不影响删除结果。
 	if err := s.repo.Delete(ctx, videoID); err != nil {
 		return fmt.Errorf("删除视频失败:%w", err)
 	}
-	// 更新和删除都要删除redis中视频对应的缓存，下次再访问视频自然更新
 	if err := s.cache.Invalidate(ctx, video.ID); err != nil {
 		slog.Warn("删除视频缓存失败", "video_id", video.ID, "error", err)
 	}
 	return nil
 }
 
-// M04新增部分业务逻辑
-// 两个新的业务结构体
-// 最小播放协议，包含临时URL + 过期时间
+// PlaybackURL 表示临时播放或封面地址及其过期时间。
 type PlaybackURL struct {
 	URL       string
 	ExpiresAt time.Time
 }
 
-// 一个分片的直传临时协议
+// UploadPartURL 表示单个分片的临时上传地址及其过期时间。
 type UploadPartURL struct {
 	PartNumber int
 	URL        string
 	ExpiresAt  time.Time
 }
 
-// 两个工具函数，只需要在application内部被使用
-// 把客户端传来的分片号列表整理成升序列表
+// normalizePartNumbers 校验分片号、去重并按升序返回。
 func normalizePartNumbers(partNumbers []int) ([]int, error) {
-	// 需要拒绝不合理的分片号
-	// 1.分片号数值超限
-	// 2.空的列表
-	// 3.单次请求分片号超限（业务设置为100，在最顶上）
+	// 1. 拒绝空列表和超出单次请求上限的列表。
 	if len(partNumbers) == 0 {
 		return nil, fmt.Errorf("必须传入分片号: %w", domain.ErrInvalidUploadParts)
 	}
 	if len(partNumbers) > 100 {
 		return nil, fmt.Errorf("分片号数量超限: %w", domain.ErrInvalidUploadParts)
 	}
-	// 允许客户端传来重复的分片号，这里负责用map去重
-	// 对于分片号数值的过滤放在这里，一边遍历一边看是不是不合法的数值
-	// 如果合法就标记出现过，并且塞进out中
+	// 2. 校验分片号范围并去除重复值。
 	seen := make(map[int]bool)
 	out := make([]int, 0, len(partNumbers))
 	for _, v := range partNumbers {
@@ -319,16 +280,14 @@ func normalizePartNumbers(partNumbers []int) ([]int, error) {
 		seen[v] = true
 		out = append(out, v)
 	}
-	// 升序排序out并返回
+	// 3. 排序后返回规范化结果。
 	sort.Ints(out)
 	return out, nil
 }
 
-// 检查视频是否存在一个上传任务，若存在则返回上传任务id
-// 签分片 URL、查断点、complete、abort 都必须先经过这里，避免每个方法重复写状态检查
+// uploadTask 确认视频仍处于上传中且绑定了有效的对象存储上传会话。
 func uploadTask(video *domain.Video) (string, error) {
-	// uploaded和aborted两种状态代表不能再操作上传任务
-	// 缺失object key和upload id说明DB服务异常
+	// 上传状态、对象 key 或会话 ID 任一不满足时，都不能继续操作分片会话。
 	if video.Status != domain.StatusUploading || video.ObjectKey == "" || video.StorageUploadID == "" {
 		return "", domain.ErrInvalidUploadStatus
 	}
@@ -346,36 +305,24 @@ func isUploadCompleted(status string) bool {
 	}
 }
 
-// sourceObjectExists 用对象存储中的最终对象判断 Complete 是否已在远端成功。
-// 只有明确的对象不存在才返回 false；网络、权限等错误必须上抛，不能误判成未完成。
-func (s *VideoService) sourceObjectExists(ctx context.Context, objectKey string) (bool, error) {
-	_, err := s.storage.Stat(ctx, objectKey)
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, domain.ErrObjectNotFound) {
-		return false, nil
-	}
-	return false, err
-}
-
-// saveUploadedAndEnqueue 把视频改为 uploaded，并与转码事件放进同一个数据库事务。
-// Complete 成功后若这里失败，最终对象仍在；客户端再次请求时会重新走到这个方法补记状态。
+// saveUploadedAndEnqueue 将视频标记为 uploaded，并在同一事务中写入转码 outbox 事件。
+// 流程：生成事件 ID -> 组装 uploaded 状态和转码任务 -> 原子保存视频与 outbox -> 冲突时读取最新状态。
 func (s *VideoService) saveUploadedAndEnqueue(ctx context.Context, video *domain.Video) (*domain.Video, error) {
+	// 1. 为本次转码投递生成唯一事件 ID。
 	eventID, err := domain.NewEventID()
 	if err != nil {
 		return nil, fmt.Errorf("为视频 %d 生成转码事件ID: %w", video.ID, err)
 	}
+	// 2. 清除已完成的上传会话 ID，并组装对应的转码任务。
 	video.Status = domain.StatusUploaded
-	// 上传会话在 Complete 后已失效，不再把旧 uploadID 留作活动任务标识。
 	video.StorageUploadID = ""
 	job := domain.TranscodeJob{
 		EventID:   eventID,
 		VideoID:   video.ID,
 		SourceKey: video.ObjectKey,
 	}
+	// 3. 在一个事务中保存状态和 outbox；并发请求冲突时读取已提交结果以维持幂等。
 	if err := s.repo.SaveAndEnqueueTranscode(ctx, video, job); err != nil {
-		// 并发 Complete 可能已有另一个请求先提交；读回终态后按幂等成功返回。
 		if errors.Is(err, domain.ErrVersionConflict) {
 			latest, findErr := s.repo.FindByID(ctx, video.ID)
 			if findErr == nil && isUploadCompleted(latest.Status) {
@@ -387,9 +334,10 @@ func (s *VideoService) saveUploadedAndEnqueue(ctx context.Context, video *domain
 	return video, nil
 }
 
-// 为客户端批量签发临时上传URL
+// CreateUploadPartURLs 为视频所有者批量签发分片上传临时 URL。
+// 流程：查询视频 -> 校验所有权和上传状态 -> 规范分片号 -> 逐片签发 URL。
 func (s *VideoService) CreateUploadPartURLs(ctx context.Context, userID, videoID int64, partNumbers []int) ([]UploadPartURL, error) {
-	// 验证owner权限
+	// 1. 查询视频并确认调用用户拥有该视频。
 	video, err := s.repo.FindByID(ctx, videoID)
 	if err != nil {
 		return nil, fmt.Errorf("查找视频:%w", err)
@@ -397,18 +345,17 @@ func (s *VideoService) CreateUploadPartURLs(ctx context.Context, userID, videoID
 	if video.UserID != userID {
 		return nil, domain.ErrNotVideoOwner
 	}
-	// 验证视频绑定了一个上传任务
+	// 2. 确认视频处于上传中且包含有效上传会话。
 	uploadID, err := uploadTask(video)
 	if uploadID == "" || err != nil {
 		return nil, fmt.Errorf("查询上传任务:%w", err)
 	}
-	// 将客户端传来的分片号排序
+	// 3. 校验并整理客户端提供的分片号，保证无重复且顺序稳定。
 	partNumbers, err = normalizePartNumbers(partNumbers)
 	if err != nil {
 		return nil, fmt.Errorf("排序分片号:%w", err)
 	}
-	// 准备缓冲区，依次调用签发方法往里append
-	// 同一批URL共享过期时间，注意这个是过期的时间点，所以有一套固定的方法从当前时间往后推到过期时间点
+	// 4. 逐片签发 URL；同一批响应使用统一的过期时间点。
 	expiresAt := time.Now().UTC().Add(s.presignTTL)
 	out := make([]UploadPartURL, 0, len(partNumbers))
 	for _, v := range partNumbers {
@@ -425,9 +372,10 @@ func (s *VideoService) CreateUploadPartURLs(ctx context.Context, userID, videoID
 	return out, nil
 }
 
-// 返回对象存储已确认的分片，断点续传的核心所在
+// ListUploadedParts 查询视频上传会话中已确认的分片。
+// 流程：查询视频 -> 校验所有权和上传状态 -> 查询对象存储分片。
 func (s *VideoService) ListUploadedParts(ctx context.Context, userID, videoID int64) ([]domain.CompletedPart, error) {
-	// 验证owner权限
+	// 1. 查询视频并确认调用用户拥有该视频。
 	video, err := s.repo.FindByID(ctx, videoID)
 	if err != nil {
 		return nil, fmt.Errorf("查找视频:%w", err)
@@ -435,12 +383,12 @@ func (s *VideoService) ListUploadedParts(ctx context.Context, userID, videoID in
 	if video.UserID != userID {
 		return nil, domain.ErrNotVideoOwner
 	}
-	// 验证视频绑定了一个上传任务
+	// 2. 确认视频仍绑定有效的上传会话。
 	uploadID, err := uploadTask(video)
 	if uploadID == "" || err != nil {
 		return nil, fmt.Errorf("查询上传任务:%w", err)
 	}
-	// 查询已确认分片
+	// 3. 从对象存储读取当前会话已确认的分片。
 	uploadedParts, err := s.storage.ListParts(ctx, uploadID, video.ObjectKey)
 	if err != nil {
 		return nil, fmt.Errorf("查询已上传分片: %w", err)
@@ -448,11 +396,10 @@ func (s *VideoService) ListUploadedParts(ctx context.Context, userID, videoID in
 	return uploadedParts, nil
 }
 
-// 组装最终文件
-// 由于涉及到video对象中状态的修改，所以返回值多一个*domain.Video
-// M05新增，组装文件后发布一个转码任务
+// CompleteUpload 完成对象存储分片组装，并把视频状态和转码事件一并提交。
+// 流程：查询并校验视频 -> 处理已完成重试 -> 校验分片 -> 组装并确认对象 -> 保存 uploaded 状态和 outbox。
 func (s *VideoService) CompleteUpload(ctx context.Context, userID, videoID int64, partNumbers []int) (*domain.Video, error) {
-	// 验证owner权限
+	// 1. 查询视频并确认调用用户拥有该视频。
 	video, err := s.repo.FindByID(ctx, videoID)
 	if err != nil {
 		return nil, fmt.Errorf("查找视频:%w", err)
@@ -460,43 +407,35 @@ func (s *VideoService) CompleteUpload(ctx context.Context, userID, videoID int64
 	if video.UserID != userID {
 		return nil, domain.ErrNotVideoOwner
 	}
-	// 客户端可能没收到上次成功响应；视频已进入上传完成后的任一状态时直接返回当前结果。
+	// 2. 已完成过上传阶段的重试直接返回当前状态，不重复组装对象或创建 outbox 事件。
 	if isUploadCompleted(video.Status) {
 		return video, nil
 	}
-	// 验证视频绑定了一个上传任务
+	// 3. 确认视频仍绑定有效上传会话，并检查最终对象是否已由上次请求创建。
 	uploadID, err := uploadTask(video)
 	if uploadID == "" || err != nil {
 		return nil, fmt.Errorf("查询上传任务:%w", err)
 	}
-	// Complete 的远端结果可能成功但本地没收到响应，或随后数据库提交失败；对象已存在就跳过失效的 uploadID，补记状态和 outbox。
-	objectExists, err := s.sourceObjectExists(ctx, video.ObjectKey)
-	if err != nil {
+	if _, err := s.storage.Stat(ctx, video.ObjectKey); err == nil {
+		return s.saveUploadedAndEnqueue(ctx, video)
+	} else if !errors.Is(err, domain.ErrObjectNotFound) {
+		// 只有明确的对象不存在才继续组装；网络或权限错误必须返回给调用方。
 		return nil, fmt.Errorf("检查视频对象是否已完成: %w", err)
 	}
-	if objectExists {
-		return s.saveUploadedAndEnqueue(ctx, video)
-	}
-	// 将客户端传来的分片号排序
+
+	// 4. 规范客户端分片号，读取对象存储确认过的分片并验证每个请求分片都存在。
 	partNumbers, err = normalizePartNumbers(partNumbers)
 	if err != nil {
 		return nil, fmt.Errorf("排序分片号:%w", err)
 	}
-	// 接下来先把对象储存确认存在的分片拿出来，并且组装成一个map，key是分片号，value是分片
-	// 方便O(1)判断客户端传来的确认分片号是不是真的完成了
-	// 先查询已确认分片
 	uploadedParts, err := s.storage.ListParts(ctx, uploadID, video.ObjectKey)
 	if err != nil {
 		return nil, fmt.Errorf("查询已上传分片: %w", err)
 	}
-	// 遍历并组装map
 	byNumber := make(map[int]domain.CompletedPart, 0)
 	for _, part := range uploadedParts {
 		byNumber[part.PartNumber] = part
 	}
-	// 遍历整理过后客户端传来的确认分片号，只要有一个没在map中出现就错
-	// 同时准备一个缓冲区放已确认的分片，这是最终交给对象存储组装成一个完整文件的列表
-	// 由于已经用normalizePartNumbers处理过，遍历的过程中自然满足升序
 	completed := make([]domain.CompletedPart, 0, len(partNumbers))
 	for _, number := range partNumbers {
 		part, ok := byNumber[number]
@@ -505,12 +444,12 @@ func (s *VideoService) CompleteUpload(ctx context.Context, userID, videoID int64
 		}
 		completed = append(completed, part)
 	}
-	// Complete 请求可能在对象存储成功后因网络中断而返回错误；之后用 Stat 判断远端的最终事实。
+	// 5. 请求对象存储组装文件，并用最终对象状态确认远端结果，处理响应丢失或状态不确定的情况。
 	completeErr := s.storage.CompleteMultipartUpload(ctx, uploadID, video.ObjectKey, completed)
 	_, statErr := s.storage.Stat(ctx, video.ObjectKey)
 	if statErr != nil {
 		if completeErr != nil {
-			// 最终对象不存在时保留 Complete 的原始错误，例如分片校验失败或上传会话已失效。
+			// 对象明确不存在时返回组装错误；无法确认对象状态时同时保留两种错误。
 			if errors.Is(statErr, domain.ErrObjectNotFound) {
 				return nil, fmt.Errorf("组装最终文件失败: %w", completeErr)
 			}
@@ -522,16 +461,17 @@ func (s *VideoService) CompleteUpload(ctx context.Context, userID, videoID int64
 		return nil, fmt.Errorf("确认最终文件: %w", statErr)
 	}
 	if completeErr != nil {
-		// 即使 Complete 返回错误，只要对象已存在，就按远端已成功处理并修复数据库状态。
+		// Complete 响应虽报错但最终对象存在时，以对象存储的最终状态为准继续补记本地状态。
 		slog.Warn("Complete 返回错误但最终对象已存在，按已完成处理", "video_id", video.ID, "error", completeErr)
 	}
+	// 6. 原子保存 uploaded 状态和待投递的转码事件。
 	return s.saveUploadedAndEnqueue(ctx, video)
 }
 
-// 终止上传任务并清理分片
-// 同样要修改状态，所以返回值多一个*domain.Video
+// AbortUpload 终止未完成的分片上传，并将视频状态记录为 aborted。
+// 流程：查询并校验视频 -> 识别已完成的对象 -> 终止上传会话 -> 保存 aborted 状态。
 func (s *VideoService) AbortUpload(ctx context.Context, userID, videoID int64) (*domain.Video, error) {
-	// 验证owner权限
+	// 1. 查询视频并确认调用用户拥有该视频。
 	video, err := s.repo.FindByID(ctx, videoID)
 	if err != nil {
 		return nil, fmt.Errorf("查找视频:%w", err)
@@ -539,45 +479,42 @@ func (s *VideoService) AbortUpload(ctx context.Context, userID, videoID int64) (
 	if video.UserID != userID {
 		return nil, domain.ErrNotVideoOwner
 	}
-	// 重复 Abort 时上传会话已经不存在；数据库已是 aborted 就直接返回相同结果。
+	// 2. 重复终止已标记 aborted 的视频时，直接返回当前结果。
 	if video.Status == domain.StatusAborted {
 		return video, nil
 	}
 	if video.Status != domain.StatusUploading {
 		return nil, domain.ErrInvalidUploadStatus
 	}
-	// 验证视频绑定了一个上传任务
+	// 3. 只允许终止仍在上传中的视频，并读取有效上传会话。
 	uploadID, err := uploadTask(video)
 	if uploadID == "" || err != nil {
 		return nil, fmt.Errorf("查询上传任务:%w", err)
 	}
-	// 如果对象已存在，说明 Complete 先在对象存储成功；此时不能把视频错误地标记为 aborted。
-	objectExists, err := s.sourceObjectExists(ctx, video.ObjectKey)
-	if err != nil {
+	// 4. 若最终对象已存在，说明 Complete 已在对象存储成功，补记 uploaded 状态和 outbox。
+	if _, err := s.storage.Stat(ctx, video.ObjectKey); err == nil {
+		return s.saveUploadedAndEnqueue(ctx, video)
+	} else if !errors.Is(err, domain.ErrObjectNotFound) {
 		return nil, fmt.Errorf("检查视频对象是否已完成: %w", err)
 	}
-	if objectExists {
-		return s.saveUploadedAndEnqueue(ctx, video)
-	}
+	// 5. 终止对象存储会话；若会话已不存在，再检查最终对象以区分 Complete 与重复 Abort。
 	if err := s.storage.AbortMultipartUpload(ctx, uploadID, video.ObjectKey); err != nil {
 		if !errors.Is(err, domain.ErrUploadNotFound) {
 			return nil, fmt.Errorf("终止上传任务: %w", err)
 		}
-		// NoSuchUpload 既可能是上次 Abort 已成功，也可能是 Complete 已成功；再看最终对象区分两种结果。
-		objectExists, checkErr := s.sourceObjectExists(ctx, video.ObjectKey)
-		if checkErr != nil {
+		// 上传会话缺失可能来自此前 Abort 或 Complete，需根据最终对象状态选择后续处理。
+		_, checkErr := s.storage.Stat(ctx, video.ObjectKey)
+		if checkErr != nil && !errors.Is(checkErr, domain.ErrObjectNotFound) {
 			return nil, fmt.Errorf("上传会话已不存在，确认最终对象状态失败: %w", checkErr)
 		}
-		if objectExists {
+		if checkErr == nil {
 			return s.saveUploadedAndEnqueue(ctx, video)
 		}
-		// uploadID 已不存在且最终对象也不存在，按上一次 Abort 已成功处理，继续补写 aborted 状态。
 	}
+	// 6. 上传会话已终止后清空失效 ID，保存 aborted 状态；并发冲突时读取最新结果维持幂等。
 	video.Status = domain.StatusAborted
-	// Abort 成功后对象存储已清理该会话，清空失效 ID 后再持久化状态。
 	video.StorageUploadID = ""
 	if err := s.repo.Save(ctx, video); err != nil {
-		// 并发 Abort 可能已先写入 aborted；读回终态后按幂等成功返回。
 		if errors.Is(err, domain.ErrVersionConflict) {
 			latest, findErr := s.repo.FindByID(ctx, video.ID)
 			if findErr == nil && latest.Status == domain.StatusAborted {
@@ -589,40 +526,44 @@ func (s *VideoService) AbortUpload(ctx context.Context, userID, videoID int64) (
 	return video, nil
 }
 
-// 签发一个临时播放URL，注意返回值是指针
+// GetPlayURL 为 ready 视频签发转码产物的临时播放 URL，并记录一次浏览。
+// 流程：查询视频 -> 校验 ready 状态和转码产物 -> 签发 URL -> 增加浏览量。
 func (s *VideoService) GetPlayURL(ctx context.Context, videoID int64) (*PlaybackURL, error) {
+	// 1. 查询视频；只有 ready 且存在转码产物时才允许签发播放地址。
 	video, err := s.repo.FindByID(ctx, videoID)
 	if err != nil {
 		return nil, domain.ErrVideoNotFound
 	}
-	// 只有视频处于 ready 且存在转码产物 key 时，才签发播放地址。
 	if video.Status != domain.StatusReady || video.RenditionObjectKey == "" {
 		return nil, domain.ErrVideoNotPlayable
 	}
+	// 2. 为转码产物签发临时 URL。
 	url, err := s.storage.PresignGet(ctx, video.RenditionObjectKey, s.presignTTL)
 	if err != nil {
 		return nil, fmt.Errorf("签发临时播放URL: %w", err)
 	}
-	// 浏览量+1
-	s.countView(ctx, video.ID)
+	// 3. 仅在 URL 签发成功后增加浏览量；计数器故障不阻断播放响应。
+	if err := s.views.IncrView(ctx, video.ID); err != nil {
+		slog.Warn("增加浏览量失败", "video_id", video.ID, "error", err)
+	}
 	return &PlaybackURL{
 		URL:       url,
 		ExpiresAt: time.Now().UTC().Add(s.presignTTL),
 	}, nil
 }
 
-// 获取封面限时跳转URL
-// 借用一下PlaybackURL，既表示视频也表示封面限时URL
+// GetCoverURL 为 ready 视频签发转码封面的临时 URL。
+// 流程：查询视频 -> 校验 ready 状态和封面产物 -> 签发 URL。
 func (s *VideoService) GetCoverURL(ctx context.Context, videoID int64) (*PlaybackURL, error) {
+	// 1. 查询视频；只有 ready 且存在封面产物时才允许签发封面地址。
 	video, err := s.repo.FindByID(ctx, videoID)
 	if err != nil {
 		return nil, domain.ErrVideoNotFound
 	}
-	// 只有 ready 视频且已记录封面产物 key 时，才签发临时封面地址。
 	if video.Status != domain.StatusReady || video.CoverObjectKey == "" {
 		return nil, domain.ErrCoverNotFound
 	}
-	// 用封面Key签发临时URL
+	// 2. 为转码封面产物签发临时 URL。
 	url, err := s.storage.PresignGet(ctx, video.CoverObjectKey, s.presignTTL)
 	if err != nil {
 		return nil, fmt.Errorf("presign video cover: %w", err)

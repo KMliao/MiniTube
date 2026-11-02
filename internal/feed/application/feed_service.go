@@ -16,47 +16,50 @@ import (
 )
 
 const (
-	// 关注流支持翻页：不传 limit 用默认，传太大就限制到上限
+	// 关注流默认页大小与允许的最大页大小。
 	defaultFollowingPageSize = 20
 	maxFollowingPageSize     = 50
-	// Hot流的时间周期，目前是7天热榜
+	// 热榜候选视频的发布时间窗口。
 	hotWindowDays = 7
-	// Hot流候选视频最多拿1000条，给更多视频参与机会，同时明确限制刷新成本
+	// 热榜单次刷新最多读取的候选视频数。
 	hotCandidateLimit = 1000
-	// 最终的Hot榜坑位有50个
+	// 热榜最终保留的候选名额。
 	hotBoardSize = 50
 
-	// 推荐候选的时间窗口，比热榜宽一些，给旧内容一点进个人推荐池的机会
+	// 推荐候选视频的发布时间窗口。
 	recommendWindowDays = 30
-	// 一次推荐会话最多预计算的候选视频数
+	// 单次推荐会话最多纳入的候选视频数。
 	recommendCandidateLimit = 1000
-	// 推荐流默认页大小和上限，跟关注流保持一致，减少客户端心智负担
+	// 推荐流默认页大小与允许的最大页大小。
 	defaultRecommendPageSize = 20
 	maxRecommendPageSize     = 50
 )
 
+// FeedService 组合关注流、热榜和个性化推荐所需的数据能力。
 type FeedService struct {
-	// 关注流infra接口，提供关注流的全部能力
+	// following 查询当前用户关注对象发布的视频。
 	following domain.FollowingFeedRepository
-	// Feed统计读取使用批量查询；点赞用户状态不和全局榜单快照混在一起。
+	// videoStats 批量读取互动计数快照和当前用户的点赞关系。
 	videoStats domain.FeedVideoStatsStore
-	// 下面都是Hot流的
-	// 1.浏览量读取infra接口
+	// views 批量读取热榜计分和关注流展示所需的浏览量。
 	views domain.HotViewCounter
-	// 2.数据库读取接口, 榜刷新取候选，和按ID回填FeedVideo
+	// hotStore 查询热榜候选及按 ID 回填视频信息。
 	hotStore domain.HotFeedStore
-	// 3.热榜接口，重建热榜和获取热榜视频
+	// ranking 读取并替换 Redis 中保存的热榜。
 	ranking domain.HotFeedRanking
-	// 下面三个是推荐流的：MySQL读取打包成一个Store；Redis浏览量和会话榜仍然分开
-	recommendStore  domain.RecommendFeedStore
-	recommendViews  domain.RecommendationViewCounter
+	// recommendStore 查询推荐候选、用户兴趣和视频资料。
+	recommendStore domain.RecommendFeedStore
+	// recommendViews 批量读取推荐打分所需的浏览量快照。
+	recommendViews domain.RecommendationViewCounter
+	// recommendations 保存固定推荐会话榜单并按偏移量分页。
 	recommendations domain.RecommendationSessionRanking
-	// 生成一次开屏推荐会话的ID；抽成函数方便测试固定ID
+	// newSessionID 生成推荐会话 ID，可在测试中替换为固定值。
 	newSessionID func() (string, error)
-	// now 抽成函数是为了测试时固定时间，验证时间衰减。
+	// now 提供当前时间，可在测试中固定以验证分数衰减。
 	now func() time.Time
 }
 
+// NewFeedService 创建 Feed 服务并注入关注流、热榜和推荐流所需的能力。
 func NewFeedService(
 	following domain.FollowingFeedRepository,
 	videoStats domain.FeedVideoStatsStore,
@@ -81,37 +84,7 @@ func NewFeedService(
 	}
 }
 
-// applyViewerLikes 批量补上当前用户的点赞状态；匿名请求保留 nil，由 DTO 省略该字段。
-func (s *FeedService) applyViewerLikes(ctx context.Context, videos []*domain.FeedVideo, viewerID *int64) error {
-	if viewerID == nil {
-		for _, video := range videos {
-			video.LikedByMe = nil
-		}
-		return nil
-	}
-	if len(videos) == 0 {
-		return nil
-	}
-
-	ids := make([]int64, 0, len(videos))
-	for _, video := range videos {
-		ids = append(ids, video.ID)
-	}
-	likedIDs, err := s.videoStats.LikedVideoIDs(ctx, *viewerID, ids)
-	if err != nil {
-		return fmt.Errorf("读取用户%d对Feed视频的点赞状态: %w", *viewerID, err)
-	}
-	for _, video := range videos {
-		liked := false
-		if _, ok := likedIDs[video.ID]; ok {
-			liked = true
-		}
-		video.LikedByMe = &liked
-	}
-	return nil
-}
-
-// 规范关注流的页大小的工具函数
+// normalizeFollowingLimit 将关注流页大小限制在默认值与最大值之间。
 func normalizeFollowingLimit(limit int) int {
 	if limit <= 0 {
 		return defaultFollowingPageSize
@@ -122,15 +95,17 @@ func normalizeFollowingLimit(limit int) int {
 	return limit
 }
 
-// 关注流分页业务形状
+// FollowingPage 表示关注流的游标分页结果。
 type FollowingPage struct {
 	Items      []domain.FeedVideo
 	NextCursor int64
 	HasMore    bool
 }
 
-// 关注流获取分页数据
+// Following 查询当前用户关注对象发布的视频，并补齐互动快照。
+// 流程：规范页大小 -> 查询 limit+1 条视频 -> 组装游标 -> 补齐计数和点赞状态。
 func (s *FeedService) Following(ctx context.Context, userID int64, cursor int64, limit int) (*FollowingPage, error) {
+	// 1. 规范页大小并查询一条额外记录，用于判断是否还有下一页。
 	limit = normalizeFollowingLimit(limit)
 
 	// 返回最多 limit+1 条；多出的一条只用来判断 HasMore
@@ -138,19 +113,16 @@ func (s *FeedService) Following(ctx context.Context, userID int64, cursor int64,
 	if err != nil {
 		return nil, fmt.Errorf("获取用户%d的关注流视频分页: %w", userID, err)
 	}
+	// 2. 裁掉仅用于判断 HasMore 的额外记录，并生成下一页游标。
 	page := &FollowingPage{Items: rows}
-	// 若取到了limit+1条，hasmore为true，裁掉最后一条数据
-	// 没取到，hasmore为false（刚好是零值），不裁掉最后一个数据
 	if len(rows) > limit {
 		page.HasMore = true
 		page.Items = rows[:limit]
 	}
-	// 如果不是空的，就取最后一条数据的id作为nextcursor
-	// 否则也让nextcursor保持零值, 刚好是0
 	if n := len(page.Items); n > 0 {
 		page.NextCursor = page.Items[n-1].ID
 	}
-	// 关注流没有榜单快照，在当前页批量读取点赞/评论总数和 Redis 浏览量。
+	// 3. 批量读取当前页的互动总数和浏览量，并填入视频对象。
 	ids := make([]int64, 0, len(page.Items))
 	for _, video := range page.Items {
 		ids = append(ids, video.ID)
@@ -172,50 +144,51 @@ func (s *FeedService) Following(ctx context.Context, userID int64, cursor int64,
 		video.ViewCount = views[video.ID]
 		videoRefs = append(videoRefs, video)
 	}
-	if err := s.applyViewerLikes(ctx, videoRefs, &userID); err != nil {
-		return nil, err
+	// 4. 只对非空当前页读取用户点赞关系，避免空页发起无效查询。
+	if len(videoRefs) > 0 {
+		likedIDs, err := s.videoStats.LikedVideoIDs(ctx, userID, ids)
+		if err != nil {
+			return nil, fmt.Errorf("读取用户%d对关注流视频的点赞状态: %w", userID, err)
+		}
+		for _, video := range videoRefs {
+			liked := false
+			if _, ok := likedIDs[video.ID]; ok {
+				liked = true
+			}
+			video.LikedByMe = &liked
+		}
 	}
 	return page, nil
 }
 
-// Hot流读取当前热榜视频
+// Hot 读取当前热榜视频，并附加榜单快照及可选的当前用户点赞状态。
+// 流程：读取榜单 -> 批量回填视频 -> 附加计数快照 -> 按需查询点赞状态。
 func (s *FeedService) Hot(ctx context.Context, viewerID *int64) ([]domain.HotItem, error) {
-	// 从Redis中读取出完整的热榜（entry是id + 分数的搭配）
+	// 1. 从排名存储读取热榜视频 ID、分数和对应的计数快照。
 	entries, err := s.ranking.Top(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("获取Redis热榜失败:%w", err)
 	}
-	// 把id打包一下，批量回源成FeedVideo形状
-	// 注意，第二个参数是当前长度，第三个是容量
-	// 如果忽略容量, 那么len(entries)会解释为当前长度, 会直接得到一个含有很多0的切片
-	// 此时再往里append数据就错了,前面一堆无效数据
+	// 2. 批量查询视频资料，并建立 ID 到 FeedVideo 的映射。
 	ids := make([]int64, 0, len(entries))
 	hotVideos := make([]domain.HotItem, 0, len(entries))
 	for _, v := range entries {
 		ids = append(ids, v.VideoID)
 	}
-	// 回源视频
 	feedVideos, err := s.hotStore.VideosByIDs(ctx, ids)
 	if err != nil {
 		return nil, fmt.Errorf("将视频id回源为feedvideo失败:%w", err)
 	}
-	// 把每一个FeedVideo整理成一个视频id和FeedVideo的映射表
 	byID := make(map[int64]domain.FeedVideo, len(feedVideos))
 	for _, v := range feedVideos {
 		byID[v.ID] = v
 	}
-	// 有了映射表之后，就可以按id给最终的domain.HotItem装配了
-	// 目的是把热榜视频的形状从domain.HotRankingEntry进一步包装成domain.HotItem
-	// 遍历entries，使用映射表去找到对应的feedvideo即可
+	// 3. 按排名顺序组装热榜结果，并沿用生成该分数时的计数快照。
 	for _, entry := range entries {
 		feedVideo, ok := byID[entry.VideoID]
-		// 这个!ok的意思是，如果回源视频的时候发现视频被删了
-		// 那映射表就会少一个，导致热榜最终也会少一个视频
-		// 但是这个是可以接受的不一致, 下次榜单刷新就会从Redis中去掉不存在的视频
 		if !ok {
 			continue
 		}
-		// 三项统计随榜单分数一起缓存，展示值与本轮热榜分数计算使用的数据一致。
 		feedVideo.LikeCount = entry.LikeCount
 		feedVideo.CommentCount = entry.CommentCount
 		feedVideo.ViewCount = entry.ViewCount
@@ -228,22 +201,41 @@ func (s *FeedService) Hot(ctx context.Context, viewerID *int64) ([]domain.HotIte
 	for i := range hotVideos {
 		videoRefs = append(videoRefs, &hotVideos[i].Video)
 	}
-	if err := s.applyViewerLikes(ctx, videoRefs, viewerID); err != nil {
-		return nil, err
+	// 4. 登录用户批量查询点赞关系；匿名请求保留 nil，由响应转换层省略字段。
+	if viewerID == nil {
+		for _, video := range videoRefs {
+			video.LikedByMe = nil
+		}
+	} else if len(videoRefs) > 0 {
+		ids := make([]int64, 0, len(videoRefs))
+		for _, video := range videoRefs {
+			ids = append(ids, video.ID)
+		}
+		likedIDs, err := s.videoStats.LikedVideoIDs(ctx, *viewerID, ids)
+		if err != nil {
+			return nil, fmt.Errorf("读取用户%d对热榜视频的点赞状态: %w", *viewerID, err)
+		}
+		for _, video := range videoRefs {
+			liked := false
+			if _, ok := likedIDs[video.ID]; ok {
+				liked = true
+			}
+			video.LikedByMe = &liked
+		}
 	}
 	return hotVideos, nil
 }
 
-// Hot流刷新热榜的方法
+// RefreshHot 重新计算热榜并替换当前排名结果。
+// 流程：查询近七天候选 -> 读取浏览量 -> 计算和排序分数 -> 截取榜单并写入排名存储。
 func (s *FeedService) RefreshHot(ctx context.Context) error {
-	// 只统计最近 7 天发布的视频
+	// 1. 查询最近七天内发布的候选视频及数据库中的互动计数。
 	since := s.now().Add(-hotWindowDays * 24 * time.Hour)
-	// 获取热榜候选视频
 	candidates, err := s.hotStore.RecentPublished(ctx, since, hotCandidateLimit)
 	if err != nil {
 		return fmt.Errorf("获取热榜候选视频: %w", err)
 	}
-	// 收集所有候选视频 ID，然后批量从 Redis 读浏览量，拿到 map[视频id]浏览量 的映射表
+	// 2. 批量读取候选视频的浏览量快照。
 	ids := make([]int64, 0, len(candidates))
 	for _, candidate := range candidates {
 		ids = append(ids, candidate.VideoID)
@@ -252,8 +244,7 @@ func (s *FeedService) RefreshHot(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("读取候选视频的浏览量: %w", err)
 	}
-	// 现在手上有了HotCandidateStats（内部有视频id，点赞量和评论量） + 浏览量
-	// 结合浏览量/点赞/评论算分，将HotCandidateStats进一步打包为HotRankingEntry形状
+	// 3. 根据互动计数、浏览量和发布时间计算分数，确定排序并截取榜单容量。
 	now := s.now()
 	entries := make([]domain.HotRankingEntry, 0, len(candidates))
 	for _, candidate := range candidates {
@@ -272,33 +263,30 @@ func (s *FeedService) RefreshHot(ctx context.Context) error {
 			ViewCount:    views[candidate.VideoID],
 		})
 	}
-	// 对HotRankingEntry排序，score 高在前；同分时 ID 大在前
 	sort.SliceStable(entries, func(i, j int) bool {
 		if entries[i].Score != entries[j].Score {
 			return entries[i].Score > entries[j].Score
 		}
 		return entries[i].VideoID > entries[j].VideoID
 	})
-	// 榜单只保留固定 50 个坑位，裁剪一下
 	if len(entries) > hotBoardSize {
 		entries = entries[:hotBoardSize]
 	}
-	// 把整理好的entries传给Redis，实现热榜的无缝替换
+	// 4. 将新榜单交给排名存储原子替换当前结果。
 	if err := s.ranking.Rebuild(ctx, entries); err != nil {
 		return fmt.Errorf("更新Hot榜单: %w", err)
 	}
 	return nil
 }
 
-// 推荐流分页的业务形状。
-// cursor不是视频ID，而是“一次推荐会话ID + 当前偏移量”打包后的不透明字符串。
+// RecommendPage 表示推荐会话中的一页结果。
 type RecommendPage struct {
 	Items      []domain.RecommendationItem
 	NextCursor string
 	HasMore    bool
 }
 
-// 规范推荐流页大小，规则和关注流一致。
+// normalizeRecommendLimit 将推荐流页大小限制在默认值与最大值之间。
 func normalizeRecommendLimit(limit int) int {
 	if limit <= 0 {
 		return defaultRecommendPageSize
@@ -309,8 +297,7 @@ func normalizeRecommendLimit(limit int) int {
 	return limit
 }
 
-// 用密码学随机数生成会话ID。
-// 它只用作Redis Key的一部分，不承载权限信息，但不可预测可以避免用户互相翻别人的会话。
+// newRecommendSessionID 使用密码学随机数生成推荐会话 ID。
 func newRecommendSessionID() (string, error) {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
@@ -319,14 +306,13 @@ func newRecommendSessionID() (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-// 把推荐游标编码成base64字符串，客户端不需要理解里面的sessionID和offset。
+// encodeRecommendCursor 将会话 ID 和偏移量编码为不透明游标。
 func encodeRecommendCursor(sessionID string, offset int64) (string, error) {
 	raw := sessionID + ":" + strconv.FormatInt(offset, 10)
 	return base64.RawURLEncoding.EncodeToString([]byte(raw)), nil
 }
 
-// 解码并校验推荐游标。
-// sessionID固定为32位十六进制字符，避免奇怪的字符串进入Redis Key。
+// decodeRecommendCursor 解码游标并校验会话 ID 与偏移量格式。
 func decodeRecommendCursor(cursor string) (string, int64, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil {
@@ -346,98 +332,89 @@ func decodeRecommendCursor(cursor string) (string, int64, error) {
 	return parts[0], offset, nil
 }
 
-// buildRecommendations构建一次完整的个人推荐候选榜。
-// 打分只发生在第一次请求；结果交给Redis保存，保证翻页时顺序和推荐理由都稳定。
-func (s *FeedService) buildRecommendations(ctx context.Context, viewerID int64) ([]domain.RecommendationEntry, error) {
-	since := s.now().Add(-recommendWindowDays * 24 * time.Hour)
-	candidates, err := s.recommendStore.RecentPublished(ctx, since, recommendCandidateLimit)
-	if err != nil {
-		return nil, fmt.Errorf("获取推荐候选视频: %w", err)
-	}
-
-	ids := make([]int64, 0, len(candidates))
-	for _, candidate := range candidates {
-		ids = append(ids, candidate.VideoID)
-	}
-	views, err := s.recommendViews.ViewCounts(ctx, ids)
-	if err != nil {
-		return nil, fmt.Errorf("读取推荐候选视频浏览量: %w", err)
-	}
-	interest, err := s.recommendStore.ViewerInterest(ctx, viewerID)
-	if err != nil {
-		return nil, fmt.Errorf("读取用户%d的兴趣信号: %w", viewerID, err)
-	}
-
-	entries := make([]domain.RecommendationEntry, 0, len(candidates))
-	for _, candidate := range candidates {
-		// 推荐流不给用户推自己的作品，避免开屏看到自己刚上传的内容。
-		if candidate.UserID == viewerID {
-			continue
-		}
-		entries = append(entries, domain.RecommendScore(
-			candidate,
-			views[candidate.VideoID],
-			interest,
-			s.now(),
-		))
-	}
-
-	// 分数高的在前；同分时新视频（ID更大）在前，保证排序完全确定。
-	sort.SliceStable(entries, func(i, j int) bool {
-		if entries[i].Score != entries[j].Score {
-			return entries[i].Score > entries[j].Score
-		}
-		return entries[i].VideoID > entries[j].VideoID
-	})
-	return entries, nil
-}
-
-// Recommend返回一页可解释推荐流。
-// 第一次不传cursor：先算分并固定一份个人榜单，再返回第一页；
-// 后续传cursor：不再重算分，直接在同一份榜单上按偏移量往后翻。
+// Recommend 返回一页带推荐理由和互动快照的个性化推荐视频。
+// 流程：创建或解析推荐会话 -> 首次请求时计算并保存榜单 -> 读取一页 -> 回填视频及点赞状态 -> 生成下一页游标。
 func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string, limit int) (*RecommendPage, error) {
+	// 1. 规范页大小，并创建新会话或解析已有游标中的会话位置。
 	limit = normalizeRecommendLimit(limit)
 
 	var sessionID string
 	var offset int64
 	if cursor == "" {
-		// 新会话：先用当前时间窗口做候选池，再按用户行为打分。
+		// 1.1 生成本次推荐会话使用的随机 ID。
 		id, err := s.newSessionID()
 		if err != nil {
 			return nil, fmt.Errorf("生成推荐会话ID: %w", err)
 		}
 		sessionID = id
-		entries, err := s.buildRecommendations(ctx, userID)
+
+		// 1.2 读取时间窗口内的候选、浏览量快照和当前用户兴趣。
+		since := s.now().Add(-recommendWindowDays * 24 * time.Hour)
+		candidates, err := s.recommendStore.RecentPublished(ctx, since, recommendCandidateLimit)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("获取推荐候选视频: %w", err)
 		}
-		// 没有候选时直接返回空页；不要调用Page，否则空会话会被误判成无效cursor。
+		ids := make([]int64, 0, len(candidates))
+		for _, candidate := range candidates {
+			ids = append(ids, candidate.VideoID)
+		}
+		views, err := s.recommendViews.ViewCounts(ctx, ids)
+		if err != nil {
+			return nil, fmt.Errorf("读取推荐候选视频浏览量: %w", err)
+		}
+		interest, err := s.recommendStore.ViewerInterest(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("读取用户%d的兴趣信号: %w", userID, err)
+		}
+
+		// 1.3 排除用户自己的作品，为剩余候选计算分数并确定排序。
+		entries := make([]domain.RecommendationEntry, 0, len(candidates))
+		for _, candidate := range candidates {
+			// 过滤当前用户自己的作品，避免推荐给作者本人。
+			if candidate.UserID == userID {
+				continue
+			}
+			entries = append(entries, domain.RecommendScore(
+				candidate,
+				views[candidate.VideoID],
+				interest,
+				s.now(),
+			))
+		}
+		sort.SliceStable(entries, func(i, j int) bool {
+			if entries[i].Score != entries[j].Score {
+				return entries[i].Score > entries[j].Score
+			}
+			return entries[i].VideoID > entries[j].VideoID
+		})
+
+		// 没有候选时直接返回空页，不创建空会话或读取不存在的榜单。
 		if len(entries) == 0 {
 			return &RecommendPage{}, nil
 		}
-		// Reset后榜单内容固定；后续翻页只读这份结果，顺序不会变化。
+		// 1.4 固定本次计算结果，使后续翻页复用相同顺序和推荐理由。
 		if err := s.recommendations.Reset(ctx, userID, sessionID, entries); err != nil {
 			return nil, fmt.Errorf("保存推荐会话: %w", err)
 		}
 	} else {
-		// 旧会话：从cursor中拆出会话和位置，继续读同一份ZSet。
+		// 1.1 续页从游标恢复会话 ID 和偏移量，并检查偏移量加页大小是否溢出。
 		id, parsedOffset, err := decodeRecommendCursor(cursor)
 		if err != nil {
 			return nil, err
 		}
 		sessionID = id
 		offset = parsedOffset
-		// offset和limit相加前先挡掉溢出值，避免后面变成负数。
 		if offset > math.MaxInt64-int64(limit) {
 			return nil, fmt.Errorf("推荐cursor偏移量过大: %w", domain.ErrInvalidCursor)
 		}
 	}
 
+	// 2. 从固定的推荐会话榜单中读取当前页。
 	entries, hasMore, err := s.recommendations.Page(ctx, userID, sessionID, offset, limit)
 	if err != nil {
 		return nil, fmt.Errorf("读取推荐会话分页: %w", err)
 	}
-	// 榜单里只有视频ID，批量回源一次，避免每条视频都查数据库。
+	// 3. 批量回填视频资料，并恢复榜单计算时保存的互动计数快照和推荐理由。
 	ids := make([]int64, 0, len(entries))
 	for _, entry := range entries {
 		ids = append(ids, entry.VideoID)
@@ -455,10 +432,9 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 	for _, entry := range entries {
 		video, ok := byID[entry.VideoID]
 		if !ok {
-			// 视频可能刚好被删除；这一页少一条即可，会话内其他视频仍然保持稳定。
+			// 视频可能在会话创建后被删除；跳过该条并保留会话中其他条目的顺序。
 			continue
 		}
-		// 推荐会话固定了计算分数时的互动快照，翻页时沿用同一组统计值。
 		video.LikeCount = entry.LikeCount
 		video.CommentCount = entry.CommentCount
 		video.ViewCount = entry.ViewCount
@@ -472,10 +448,26 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 	for i := range items {
 		videoRefs = append(videoRefs, &items[i].Video)
 	}
-	if err := s.applyViewerLikes(ctx, videoRefs, &userID); err != nil {
-		return nil, err
+	// 4. 批量查询当前页视频对当前用户的点赞状态，不改写会话中的计数快照。
+	if len(videoRefs) > 0 {
+		likedVideoIDs := make([]int64, 0, len(videoRefs))
+		for _, video := range videoRefs {
+			likedVideoIDs = append(likedVideoIDs, video.ID)
+		}
+		likedIDs, err := s.videoStats.LikedVideoIDs(ctx, userID, likedVideoIDs)
+		if err != nil {
+			return nil, fmt.Errorf("读取用户%d对推荐视频的点赞状态: %w", userID, err)
+		}
+		for _, video := range videoRefs {
+			liked := false
+			if _, ok := likedIDs[video.ID]; ok {
+				liked = true
+			}
+			video.LikedByMe = &liked
+		}
 	}
 
+	// 5. 组装响应并在有结果时生成下一页游标。
 	page := &RecommendPage{Items: items, HasMore: hasMore}
 	if len(items) > 0 {
 		next, err := encodeRecommendCursor(sessionID, offset+int64(limit))
@@ -487,26 +479,23 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 	return page, nil
 }
 
-// 启动一个线程去做热榜定时刷新，由main函数在启动时调用，
+// StartHotFeedRefresh 启动热榜后台刷新循环，并由传入的上下文控制其生命周期。
+// 流程：立即刷新一次 -> 按间隔刷新 -> 上下文取消时停止。
 func StartHotFeedRefresh(ctx context.Context, svc *FeedService, interval time.Duration, log *slog.Logger) {
 	go func() {
-		// 启动时先刷一次，否则 API 刚起来时热榜可能是空的。
+		// 1. 启动时立即刷新，避免服务启动后热榜暂时为空。
 		if err := svc.RefreshHot(ctx); err != nil {
 			log.Warn("hot榜单启动时刷新", "error", err)
 		}
-		// 定时器，效果是每隔 interval，往一个 channel 发一个信号
+		// 2. 按配置间隔执行刷新，并在 goroutine 退出时释放定时器。
 		ticker := time.NewTicker(interval)
-		// 线程退出时关闭定时器
 		defer ticker.Stop()
-		// 无限循环监听两种情况
 		for {
 			select {
-			// 1.主函数退出了，由主函数传入的上下文取消了，跟着主函数一起退出
 			case <-ctx.Done():
 				return
-			// 2.监听定时器那个定时chan，能拿到值就说明刷新间隔到了，于是尝试刷新
 			case <-ticker.C:
-				// 刷榜失败不影响用户读旧榜，记录日志，等下个周期再试
+				// 刷新失败时保留旧榜并记录日志，等待下一周期再试。
 				if err := svc.RefreshHot(ctx); err != nil {
 					log.Warn("热榜刷新失败", "error", err)
 				}
