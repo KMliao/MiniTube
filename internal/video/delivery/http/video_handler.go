@@ -86,8 +86,6 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc
 			owned.GET("/:id/parts", h.ListUploadedParts)
 			// 申请完成上传任务
 			owned.POST("/:id/complete", h.CompleteUpload)
-			// 申请终止上传任务
-			owned.POST("/:id/upload/abort", h.AbortUpload)
 			// 更新一个视频，注意，用:id匹配一个路径参数
 			owned.PATCH("/:id", h.Update)
 			// 删除一个视频
@@ -334,30 +332,6 @@ func (h *VideoHandler) CompleteUpload(c *gin.Context) {
 	defer cancel()
 	// 涉及视频状态的修改，返回最新状态的视频
 	video, err := h.svc.CompleteUpload(ctx, userID, videoID, req.PartNumbers)
-	if err != nil {
-		h.respondError(c, err)
-		return
-	}
-	// 返回最新的video视图
-	c.JSON(http.StatusOK, NewVideoResponse(video))
-}
-
-// 申请终止上传任务
-func (h *VideoHandler) AbortUpload(c *gin.Context) {
-	userID, ok := web.UserIDFrom(c)
-	if !ok {
-		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
-		return
-	}
-	videoID, ok := parseID(c)
-	if !ok {
-		web.WriteError(c, http.StatusBadRequest, "视频ID无效")
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
-	defer cancel()
-	// 涉及视频状态的修改，返回最新状态的视频
-	video, err := h.svc.AbortUpload(ctx, userID, videoID)
 	if err != nil {
 		h.respondError(c, err)
 		return

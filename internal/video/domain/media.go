@@ -9,19 +9,18 @@ import (
 	"time"
 )
 
-// 媒体处理的三种状态
-// processing状态时依然可以请求对象存储播放，failed状态尝试重新转码
+// 媒体处理状态：processing 表示 Worker 正在转码，ready 表示转码产物已就绪。
+// failed 表示任务超过有限重试次数并已进入死信队列等待人工排查；Worker 会跳过 failed 视频，不会自动重新转码。
 const (
 	StatusProcessing = "processing"
 	StatusReady      = "ready"
 	StatusFailed     = "failed"
 )
 
-// 三种状态的集合，在这三种状态都可播/可更新/可Get
+// PublishedStatuses 列出允许查询视频详情和修改元数据的状态。
 var PublishedStatuses = []string{StatusUploaded, StatusProcessing, StatusReady}
 
-// 搭配PublishedStatuses使用，判断是否可播/可更新/可Get
-// 涉及到可播/可更新/可Get的方法的状态过滤换成这个函数
+// IsPublished 判断视频是否处于可查询详情和修改元数据的状态。
 func IsPublished(status string) bool {
 	for _, s := range PublishedStatuses {
 		if s == status {
@@ -31,12 +30,12 @@ func IsPublished(status string) bool {
 	return false
 }
 
-// CanDelete 判断 owner 是否可以删除这条视频
-// 除了uploading走Abort路线之外，其他都可以删
-// 涉及删除的状态过滤换成这个函数
+// CanDelete 判断视频当前是否允许通过视频删除接口移除。
+// 转码任务可能仍待投递或正在由 Worker 执行，因此 uploaded 和 processing 状态不可删除；
+// 只有转码流程结束的 ready、failed 状态允许删除。
 func CanDelete(status string) bool {
 	switch status {
-	case StatusUploaded, StatusProcessing, StatusReady, StatusFailed:
+	case StatusReady, StatusFailed:
 		return true
 	}
 	return false

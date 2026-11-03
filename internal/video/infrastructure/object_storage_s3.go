@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -48,7 +49,7 @@ func storageError(operation string, err error) error {
 			// 最终对象缺失与 multipart 上传会话缺失是两种不同事实，服务层据此决定如何恢复。
 			return fmt.Errorf("%s:%w", operation, domain.ErrObjectNotFound)
 		case "NoSuchUpload":
-			// 完成或终止后 uploadID 会失效；上层可再检查最终对象，判断 Complete/Abort 是否已成功。
+			// Complete 成功后 uploadID 会失效；Complete 重试会再检查最终对象以判断能否恢复。
 			return fmt.Errorf("%s:%w", operation, domain.ErrUploadNotFound)
 		}
 	}
@@ -107,7 +108,7 @@ func (s *S3ObjectStorage) ListParts(ctx context.Context, uploadID, objectKey str
 		// 还有下一页就取一页，注意要传入ctx
 		page, err := paginator.NextPage(ctx)
 		if err != nil {
-			// NoSuchUpload 需要转成领域错误，Complete/Abort 重试逻辑依赖它区分远端会话已结束。
+			// NoSuchUpload 需要转成领域错误，Complete 重试会据此检查最终对象并恢复本地状态。
 			return nil, storageError("获取已上传分片", err)
 		}
 		// 遍历这页数据放入out中，注意是page内部的Parts才可以遍历
@@ -126,60 +127,101 @@ func (s *S3ObjectStorage) ListParts(ctx context.Context, uploadID, objectKey str
 	return out, nil
 }
 
-// 按分片升序组装最终文件对象并完成上传任务
-// parts由application保证已经是升序的，这里只管组装
-func (s *S3ObjectStorage) CompleteMultipartUpload(ctx context.Context, uploadID, objectKey string, parts []domain.CompletedPart) error {
-	// 把parts里的每一个分片做一次显式的类型转换到s3要求的类型上
-	completed := make([]s3types.CompletedPart, 0, len(parts))
-	for _, part := range parts {
+// CompleteMultipartUpload 将指定分片组装为最终对象，并统一处理远端状态不确定的情况。
+// 流程：检查最终对象 -> 查询并匹配分片 -> 调用 S3 Complete -> 检查最终对象确认结果。
+func (s *S3ObjectStorage) CompleteMultipartUpload(ctx context.Context, uploadID, objectKey string, partNumbers []int) error {
+	// 1. 最终对象已存在时说明上次 Complete 已成功，只是本地状态可能还没提交；直接按成功返回。
+	exists, err := s.objectExists(ctx, objectKey)
+	if err != nil {
+		return fmt.Errorf("检查视频对象是否已完成: %w", err)
+	}
+	if exists {
+		return nil
+	}
+
+	// 2. 读取 S3 已确认的分片，用分片号找到真实 ETag；会话消失时再次检查最终对象以识别 Complete 已成功的情况。
+	uploadedParts, err := s.ListParts(ctx, uploadID, objectKey)
+	if err != nil {
+		if !errors.Is(err, domain.ErrUploadNotFound) {
+			return fmt.Errorf("查询已上传分片: %w", err)
+		}
+		exists, checkErr := s.objectExists(ctx, objectKey)
+		if checkErr != nil {
+			// 只把状态核实错误作为可分类错误；保留 NoSuchUpload 文本用于排查，
+			// 但不能让 HTTP 层把“无法确认最终对象”误映射成“上传任务不存在”。
+			return fmt.Errorf("上传会话已不存在（%v），确认最终对象状态失败: %w", err, checkErr)
+		}
+		if exists {
+			return nil
+		}
+		return fmt.Errorf("查询已上传分片: %w", err)
+	}
+	byNumber := make(map[int]domain.CompletedPart, len(uploadedParts))
+	for _, part := range uploadedParts {
+		byNumber[part.PartNumber] = part
+	}
+	completedParts := make([]domain.CompletedPart, 0, len(partNumbers))
+	for _, number := range partNumbers {
+		part, ok := byNumber[number]
+		if !ok {
+			return fmt.Errorf("分片 %d 缺失: %w", number, domain.ErrInvalidUploadParts)
+		}
+		completedParts = append(completedParts, part)
+	}
+
+	// 3. 用对象存储返回的 ETag 按 application 整理好的分片号顺序组装最终对象。
+	completed := make([]s3types.CompletedPart, 0, len(completedParts))
+	for _, part := range completedParts {
 		completed = append(completed, s3types.CompletedPart{
 			ETag:       aws.String(part.ETag),
 			PartNumber: aws.Int32(int32(part.PartNumber)),
 		})
 	}
-	// 做完类型转换就调用s3api进行组装
-	_, err := s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+	_, completeErr := s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
 		Bucket:          aws.String(s.bucket),
 		Key:             aws.String(objectKey),
 		UploadId:        aws.String(uploadID),
 		MultipartUpload: &s3types.CompletedMultipartUpload{Parts: completed},
 	})
-	if err != nil {
-		// Complete 可能在远端成功但响应丢失；上层会结合最终对象是否存在判断结果。
-		return storageError("分片组装", err)
+	if completeErr != nil {
+		completeErr = storageError("分片组装", completeErr)
 	}
-	return nil
+
+	// 4. Complete 响应可能丢失；以最终对象是否存在为准决定能否继续提交本地状态。
+	exists, statErr := s.objectExists(ctx, objectKey)
+	if statErr != nil {
+		if completeErr != nil {
+			// Complete 的远端错误只作为上下文记录；真正决定错误分类的是对象状态核实失败。
+			return fmt.Errorf("组装最终文件失败（%v）且无法确认对象状态: %w", completeErr, statErr)
+		}
+		return fmt.Errorf("确认最终文件: %w", statErr)
+	}
+	if exists {
+		if completeErr != nil {
+			slog.Warn("S3 Complete 返回错误但最终对象已存在，按完成处理", "object_key", objectKey, "error", completeErr)
+		}
+		return nil
+	}
+	if completeErr != nil {
+		return fmt.Errorf("组装最终文件失败: %w", completeErr)
+	}
+	return domain.ErrUploadObjectMissing
 }
 
-// 作废上传会话，并让对象存储清理这个会话下已上传的分片
-// S3 返回 NoSuchUpload 时会被 storageError 翻译成 domain.ErrUploadNotFound，service 层按幂等处理。
-func (s *S3ObjectStorage) AbortMultipartUpload(ctx context.Context, uploadID, objectKey string) error {
-	_, err := s.client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
-		Bucket:   aws.String(s.bucket),
-		Key:      aws.String(objectKey),
-		UploadId: aws.String(uploadID),
-	})
-	if err != nil {
-		return storageError("终止分片上传任务", err)
-	}
-	return nil
-}
-
-// 上传任务完成后，确认最终文件确实存在的函数，并返回文件的信息
-func (s *S3ObjectStorage) Stat(ctx context.Context, objectKey string) (domain.ObjectInfo, error) {
-	info, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
+// objectExists 检查最终对象是否存在；对象不存在时返回 false，其他错误继续返回。
+func (s *S3ObjectStorage) objectExists(ctx context.Context, objectKey string) (bool, error) {
+	_, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(objectKey),
 	})
-	if err != nil {
-		return domain.ObjectInfo{}, storageError("确认文件存在", err)
+	if err == nil {
+		return true, nil
 	}
-	// M04 只关心对象存在和大小；ContentLength 为空时保守按 0，M05 处理媒体时再扩展元数据。
-	size := int64(0)
-	if info.ContentLength != nil {
-		size = *info.ContentLength
+	err = storageError("确认文件存在", err)
+	if errors.Is(err, domain.ErrObjectNotFound) {
+		return false, nil
 	}
-	return domain.ObjectInfo{Size: size}, nil
+	return false, err
 }
 
 // 签发临时播放URL

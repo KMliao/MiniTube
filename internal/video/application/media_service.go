@@ -77,7 +77,7 @@ func (s *MediaService) MarkFailed(ctx context.Context, videoID int64) error {
 		}
 		return fmt.Errorf("查找视频 %d 以修改状态为failed: %w", videoID, err)
 	}
-	// 2. 仅将转码流程中的状态标记为失败，避免覆盖 ready、aborted 等终态。
+	// 2. 仅将转码流程中的状态标记为失败，避免覆盖已经结束的媒体处理状态。
 	if video.Status == domain.StatusProcessing || video.Status == domain.StatusUploaded {
 		video.Status = domain.StatusFailed
 		// 3. 持久化失败状态。

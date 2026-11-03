@@ -13,12 +13,10 @@ import (
 // 对象存储的domain，提供分片结构/文件信息结构体 + 某些常量 + 领域性错误 + infrastructure要实现的接口
 // domain还可以放置规则函数，比如这里就会有一个提供唯一存储Key的函数，这是对象存储的要求，不适合放到platform中
 
-// 常量部分
-// 一条的视频的三种状态: 正在上传/上传完成/上传终止，修改视频状态的地方需要引用这里的定义
+// 上传阶段的两种状态：分片会话创建后进入 uploading，最终对象确认并写入转码任务后进入 uploaded。
 const (
 	StatusUploading = "uploading"
 	StatusUploaded  = "uploaded"
-	StatusAborted   = "aborted"
 )
 
 // 结构体部分
@@ -29,11 +27,6 @@ type CompletedPart struct {
 	// ETag 全称是 Entity Tag, 是对象存储返回的对一个分片的精准标识
 	ETag string
 	// 对象存储确认收到的这个分片的字节数
-	Size int64
-}
-
-// 2.文件信息结构体，暂时只包含Size
-type ObjectInfo struct {
 	Size int64
 }
 
@@ -58,15 +51,11 @@ type ObjectStorage interface {
 	PresignUploadPart(ctx context.Context, uploadID, objectKey string, partNumber int, ttl time.Duration) (string, error)
 	// 服务端返回对象存储中确认已经完成的分片，是断点续传的重点
 	ListParts(ctx context.Context, uploadID, objectKey string) ([]CompletedPart, error)
-	// 按分片升序组装最终文件（升序由application中的业务部分来保证），全部分片上传完成后调用一次
-	CompleteMultipartUpload(ctx context.Context, uploadID, objectKey string, parts []CompletedPart) error
-	// 终止上传任务，可用于清理未完成的上传分片
-	AbortMultipartUpload(ctx context.Context, uploadID, objectKey string) error
+	// CompleteMultipartUpload 根据客户端确认的分片号组装最终对象，并确认对象确实存在。
+	// 若对象已由此前请求组装完成，重复调用也应按成功返回；实现方负责读取分片 ETag 并按序提交。
+	CompleteMultipartUpload(ctx context.Context, uploadID, objectKey string, partNumbers []int) error
 	// 返回限时播放URL
 	PresignGet(ctx context.Context, objectKey string, ttl time.Duration) (string, error)
-	// stat表示上传流程的最后一步，确认一下文件真的存在，返回文件信息
-	// 邻域错误中的ErrUploadObjectMissing和结构体中的ObjectInfo就在这里被用到
-	Stat(ctx context.Context, objectKey string) (ObjectInfo, error)
 	// M05新增两个小文件的上传和下载方法，大文件依然走分片
 	// 上传一段字节流（适用于封面 JPEG 等小对象）
 	PutObject(ctx context.Context, key, contentType string, r io.Reader) error
