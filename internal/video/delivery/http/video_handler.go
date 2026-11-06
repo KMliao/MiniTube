@@ -67,6 +67,21 @@ func parseID(c *gin.Context) (int64, bool) {
 	return id, err == nil
 }
 
+// validPlaybackSessionID 限制播放会话 ID 的字符集和长度，避免外部输入形成异常 Redis key。
+func validPlaybackSessionID(id string) bool {
+	if len(id) < 16 || len(id) > 64 {
+		return false
+	}
+	for _, char := range id {
+		if (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
+			(char >= '0' && char <= '9') || char == '-' || char == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // 新增RegisteredRoutes，把原来在路由绑定路径/挂载中间件的逻辑都放在handler中完成，路由只需调用函数，起到一个瘦身的作用
 // 传入 分组对象 + handler对象 + 还有中间件，就像以前的路由中一样定义路径
 func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc) {
@@ -360,16 +375,22 @@ func (h *VideoHandler) CompleteUpload(c *gin.Context) {
 	c.JSON(http.StatusOK, NewVideoResponse(video))
 }
 
-// 申请一个临时视频播放URL, 这个不需要登录，谁都可以申请
+// 申请一个临时视频播放 URL；同一轮播放的重试和续签应复用 play_session_id。
 func (h *VideoHandler) Play(c *gin.Context) {
 	videoID, ok := parseID(c)
 	if !ok {
 		web.WriteError(c, http.StatusBadRequest, "视频ID无效")
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
+	// 会话 ID 由前端在视频进入当前播放状态时生成，并在本轮重试或续签时保持不变。
+	playbackSessionID := c.Query("play_session_id")
+	if playbackSessionID != "" && !validPlaybackSessionID(playbackSessionID) {
+		web.WriteError(c, http.StatusBadRequest, "播放会话ID无效")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second*3)
 	defer cancel()
-	playback, err := h.svc.GetPlayURL(ctx, videoID)
+	playback, err := h.svc.GetPlayURL(ctx, videoID, playbackSessionID)
 	if err != nil {
 		h.respondError(c, err)
 		return
