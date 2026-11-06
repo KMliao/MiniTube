@@ -26,7 +26,7 @@ type VideoService struct {
 	sf singleflight.Group
 	// cache 缓存视频详情和短期不存在结果，减少重复回源。
 	cache domain.VideoDetailCache
-	// views 记录成功签发播放 URL 后的视频浏览量，并按播放会话 ID 去重。
+	// views 记录成功签发播放 URL 后产生的视频浏览量。
 	views domain.ViewCounter
 }
 
@@ -502,9 +502,9 @@ func (s *VideoService) CompleteUpload(ctx context.Context, userID, videoID int64
 	return s.saveUploadedAndEnqueue(ctx, video)
 }
 
-// GetPlayURL 为 ready 视频签发转码产物的临时播放 URL，并按播放会话记录浏览量。
-// 流程：查询视频 -> 校验 ready 状态和转码产物 -> 签发 URL -> 按会话幂等计数。
-func (s *VideoService) GetPlayURL(ctx context.Context, videoID int64, playbackSessionID string) (*PlaybackURL, error) {
+// GetPlayURL 为 ready 视频签发转码产物的临时播放 URL，并记录一次浏览。
+// 流程：查询视频 -> 校验 ready 状态和转码产物 -> 签发 URL -> 增加浏览量。
+func (s *VideoService) GetPlayURL(ctx context.Context, videoID int64) (*PlaybackURL, error) {
 	// 1. 查询视频；只有 ready 且存在转码产物时才允许签发播放地址。
 	video, err := s.repo.FindByID(ctx, videoID)
 	if err != nil {
@@ -518,16 +518,9 @@ func (s *VideoService) GetPlayURL(ctx context.Context, videoID int64, playbackSe
 	if err != nil {
 		return nil, fmt.Errorf("签发临时播放URL: %w", err)
 	}
-	// 3. 仅在 URL 签发成功后增加浏览量；同一播放会话重试或续签时只计一次。
-	// 未携带会话 ID 的旧客户端沿用原计数方式，避免升级后播放接口中断。
-	var countErr error
-	if playbackSessionID == "" {
-		countErr = s.views.IncrView(ctx, video.ID)
-	} else {
-		countErr = s.views.IncrViewOnce(ctx, video.ID, playbackSessionID)
-	}
-	if countErr != nil {
-		slog.Warn("增加浏览量失败", "video_id", video.ID, "error", countErr)
+	// 3. 仅在 URL 签发成功后增加浏览量；计数器故障不阻断播放响应。
+	if err := s.views.IncrView(ctx, video.ID); err != nil {
+		slog.Warn("增加浏览量失败", "video_id", video.ID, "error", err)
 	}
 	return &PlaybackURL{
 		URL:       url,

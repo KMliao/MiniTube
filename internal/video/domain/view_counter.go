@@ -16,8 +16,6 @@ import "context"
 
 // 视频浏览量的读写接口
 type ViewCounter interface {
-	// IncrView 按调用增加一次浏览量，供未携带播放会话 ID 的旧客户端兼容使用。
+	// 浏览量+1，天然原子，没有并发问题
 	IncrView(ctx context.Context, videoID int64) error
-	// IncrViewOnce 按视频和播放会话 ID 幂等增加浏览量；同一会话重试时不重复计数。
-	IncrViewOnce(ctx context.Context, videoID int64, playbackSessionID string) error
 }
