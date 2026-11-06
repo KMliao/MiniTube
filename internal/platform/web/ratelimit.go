@@ -1,67 +1,350 @@
-// 限流中间件
-// 每个客户端每分钟最多请求？次，由配置决定，挂到全部api下
-// 每分钟内，在redis内统计api调用次数，调用一次就加一次，如果是第一次调用，就额外设置一个60s的TTL
 package web
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
+
+	"MiniTube/internal/platform/config"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 )
 
-// 用lua脚本把“调用次数+1”与“当第一次调用时设置TTL”打包成原子操作
-// 防止TTL还没设置就崩掉或者被抢走进程，计数器永不过期
-// 虽然到下一个分钟后Key会变，累积api调用次数会刷新，对应IP依然可以调用服务
-// 但是假如又碰到了很多次这样的情况，内存中就会留下很多垃圾，堆满了就redis就会崩掉，所以这个原子操作是为了保证垃圾会被清理
-// 而不是为了类似“永生技术器卡住所有人”的情况
-// KEYS[1]表示拿第一个传入的Key，注意序号从1开始
-// ARGV[1]表示拿第一个传入的普通参数，同样从1开始
-const rateLimitScript = `
-local v = redis.call('INCR', KEYS[1])
-if v == 1 then
-	redis.call('PEXPIRE', KEYS[1], ARGV[1])
-end
-return v
-`
-// 中间件
-func RateLimit(rdb *redis.Client, perMinute int) gin.HandlerFunc {
-	// 每分钟api限流没写配置的兜底
-	if perMinute <= 0 {
-		perMinute = 120
-	}
-	// string转lua脚本
-	script := redis.NewScript(rateLimitScript)
-	// 中间件部分
-	return func(c *gin.Context) {
-		// 重点看一下怎么得到每个分钟窗口
-		// time.Now().Unix()返回当前时间戳，单位是秒，如1790000000，这个数字的含义是从 1970-01-01 开始过了多少秒
-		// 整除60就得到了当前时刻属于第几个分钟，用来拼接key，就得到了按分钟统计调用次数的效果
-		// 缺点：理论上两个窗口交界处可能放过接近240次请求
+// tokenBucketScript 在 Redis 中原子检查并扣除本次请求涉及的所有额度桶。
+// 任意一个桶不够时都不修改任何桶，避免请求被拒绝后仍消耗其他层级的额度。
+// 每个桶用 Hash 保存剩余令牌和最近一次扣额时间；使用 Redis TIME 统一时钟，避免 API 实例时钟偏差。
+const tokenBucketScript = `
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) + tonumber(clock[2]) / 1000000
+local states = {}
+local retry_after = 0
 
-		window := time.Now().Unix() / 60
-		// 拼接记录每个IP的api调用次数的key，记录IP + 时间窗口
-		key := fmt.Sprintf("ratelimit:ip:%s:%d", c.ClientIP(), window)
-		// 执行lua脚本，key用[]string打包传入lua脚本，ttl和value当做普通参数接在key后面依次传入
-		count, err := script.Run(c.Request.Context(), rdb, []string{key}, 60000).Int64()
-		// 有错就跳过这个中间件
-		if err != nil {
-			c.Next()
+for i, key in ipairs(KEYS) do
+	local arg = (i - 1) * 4
+	local capacity = tonumber(ARGV[arg + 1])
+	local refill_rate = tonumber(ARGV[arg + 2])
+	local cost = tonumber(ARGV[arg + 3])
+	local ttl_ms = tonumber(ARGV[arg + 4])
+	local saved = redis.call('HMGET', key, 'tokens', 'updated_at')
+	local tokens = tonumber(saved[1]) or capacity
+	local updated_at = tonumber(saved[2]) or now
+	local elapsed = math.max(0, now - updated_at)
+	tokens = math.min(capacity, tokens + elapsed * refill_rate)
+
+	if cost > capacity or refill_rate <= 0 then
+		return {0, 2147483647}
+	end
+	if tokens < cost then
+		local wait = math.ceil((cost - tokens) / refill_rate)
+		retry_after = math.max(retry_after, wait)
+	end
+	table.insert(states, {math.max(0, tokens - cost), ttl_ms})
+end
+
+if retry_after > 0 then
+	return {0, retry_after}
+end
+
+for i, key in ipairs(KEYS) do
+	local state = states[i]
+	redis.call('HSET', key, 'tokens', string.format('%.8f', state[1]), 'updated_at', tostring(now))
+	redis.call('PEXPIRE', key, state[2])
+end
+return {1, 0}
+`
+
+const (
+	defaultGlobalIPPerMinute       = 1800
+	defaultGlobalIPBurst           = 300
+	defaultPublicIPPerMinute       = 180
+	defaultPublicIPBurst           = 40
+	defaultPublicRoutePerMinute    = 120
+	defaultPublicRouteBurst        = 30
+	defaultUserReadPerMinute       = 240
+	defaultUserReadBurst           = 60
+	defaultUserReadRoutePerMinute  = 120
+	defaultUserReadRouteBurst      = 30
+	defaultUserWritePerMinute      = 60
+	defaultUserWriteBurst          = 15
+	defaultUserWriteRoutePerMinute = 30
+	defaultUserWriteRouteBurst     = 10
+	defaultAuthPerMinute           = 10
+	defaultAuthBurst               = 3
+	defaultAuthRoutePerMinute      = 6
+	defaultAuthRouteBurst          = 2
+	defaultUploadPerMinute         = 6
+	defaultUploadBurst             = 2
+	defaultPartURLPerMinute        = 600
+	defaultPartURLBurst            = 200
+	defaultCompletePerMinute       = 6
+	defaultCompleteBurst           = 2
+	defaultMediaURLPerMinute       = 30
+	defaultMediaURLBurst           = 10
+	maxWeightedRequestBody         = 8 * 1024
+)
+
+type rateRule struct {
+	perMinute int
+	burst     int
+}
+
+type tokenBucket struct {
+	key  string
+	rule rateRule
+	cost float64
+	ttl  time.Duration
+}
+
+// RateLimiter 提供全局 IP 兜底、公开接口 IP 限流和登录用户读写限流。
+type RateLimiter struct {
+	rdb *redis.Client
+
+	globalIP       rateRule
+	publicIP       rateRule
+	publicRoute    rateRule
+	userRead       rateRule
+	userReadRoute  rateRule
+	userWrite      rateRule
+	userWriteRoute rateRule
+	authAttempt    rateRule
+	authRoute      rateRule
+	uploadCreate   rateRule
+	partURL        rateRule
+	uploadComplete rateRule
+	mediaURL       rateRule
+}
+
+// NewRateLimiter 根据配置创建分层限流器；缺失或非正数配置会使用代码中的安全默认值。
+func NewRateLimiter(rdb *redis.Client, cfg config.RateLimitConfig) *RateLimiter {
+	partURLRule := configuredRule(cfg.UploadPartURL, defaultPartURLPerMinute, defaultPartURLBurst)
+	// application 单次最多签发 100 个分片 URL，因此桶容量至少覆盖一个合法批次。
+	if partURLRule.burst < 100 {
+		partURLRule.burst = 100
+	}
+	return &RateLimiter{
+		rdb:            rdb,
+		globalIP:       configuredRule(cfg.GlobalIP, defaultGlobalIPPerMinute, defaultGlobalIPBurst),
+		publicIP:       configuredRule(cfg.PublicIP, defaultPublicIPPerMinute, defaultPublicIPBurst),
+		publicRoute:    configuredRule(cfg.PublicRoute, defaultPublicRoutePerMinute, defaultPublicRouteBurst),
+		userRead:       configuredRule(cfg.UserRead, defaultUserReadPerMinute, defaultUserReadBurst),
+		userReadRoute:  configuredRule(cfg.UserReadRoute, defaultUserReadRoutePerMinute, defaultUserReadRouteBurst),
+		userWrite:      configuredRule(cfg.UserWrite, defaultUserWritePerMinute, defaultUserWriteBurst),
+		userWriteRoute: configuredRule(cfg.UserWriteRoute, defaultUserWriteRoutePerMinute, defaultUserWriteRouteBurst),
+		authAttempt:    configuredRule(cfg.AuthAttempt, defaultAuthPerMinute, defaultAuthBurst),
+		authRoute:      configuredRule(cfg.AuthRoute, defaultAuthRoutePerMinute, defaultAuthRouteBurst),
+		uploadCreate:   configuredRule(cfg.UploadCreate, defaultUploadPerMinute, defaultUploadBurst),
+		partURL:        partURLRule,
+		uploadComplete: configuredRule(cfg.UploadComplete, defaultCompletePerMinute, defaultCompleteBurst),
+		mediaURL:       configuredRule(cfg.MediaURL, defaultMediaURLPerMinute, defaultMediaURLBurst),
+	}
+}
+
+func configuredRule(cfg config.RateLimitRuleConfig, defaultPerMinute, defaultBurst int) rateRule {
+	perMinute := cfg.PerMinute
+	if perMinute <= 0 {
+		perMinute = defaultPerMinute
+	}
+	burst := cfg.Burst
+	if burst <= 0 {
+		burst = defaultBurst
+	}
+	return rateRule{perMinute: perMinute, burst: burst}
+}
+
+// GlobalIP 按客户端 IP 统计所有 API 请求，作为阻挡异常洪峰的最后一道兜底。
+func (l *RateLimiter) GlobalIP() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ip := c.ClientIP()
+		l.enforce(c, "ip", "global", []tokenBucket{l.bucket("ip", ip, "global", l.globalIP, 1)})
+	}
+}
+
+// PublicRead 对公开读接口同时设置 IP 总额度和稳定路由额度。
+func (l *RateLimiter) PublicRead(route string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ip := c.ClientIP()
+		buckets := []tokenBucket{
+			l.bucket("ip", ip, "public:all", l.publicIP, 1),
+			l.bucket("ip", ip, "public:"+route, l.publicRoute, 1),
+		}
+		l.enforce(c, "ip", route, buckets)
+	}
+}
+
+// PublicMedia 对播放和封面临时 URL 这类公开接口设置较低的独立额度，并继续受公开 IP 总额度约束。
+func (l *RateLimiter) PublicMedia(route string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ip := c.ClientIP()
+		buckets := []tokenBucket{
+			l.bucket("ip", ip, "public:all", l.publicIP, 1),
+			l.bucket("ip", ip, "media:"+route, l.mediaURL, 1),
+		}
+		l.enforce(c, "ip", route, buckets)
+	}
+}
+
+// AuthAttempt 按 IP 限制注册和登录尝试；路由分桶避免注册与登录互相消耗专属额度。
+func (l *RateLimiter) AuthAttempt(route string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ip := c.ClientIP()
+		buckets := []tokenBucket{
+			l.bucket("ip", ip, "auth:all", l.authAttempt, 1),
+			l.bucket("ip", ip, "auth:"+route, l.authRoute, 1),
+		}
+		l.enforce(c, "ip", route, buckets)
+	}
+}
+
+// UserRead 在鉴权之后按用户统计读请求，并额外限制每个稳定路由的调用频率。
+func (l *RateLimiter) UserRead(route string) gin.HandlerFunc {
+	return l.userScoped(route, "read:all", l.userRead, l.userReadRoute, func(*gin.Context) float64 { return 1 })
+}
+
+// UserWrite 同时受用户级写操作总额度和单个操作额度约束，换接口也不能绕过总额度。
+func (l *RateLimiter) UserWrite(route string) gin.HandlerFunc {
+	return l.userScoped(route, "write:all", l.userWrite, l.userWriteRoute, func(*gin.Context) float64 { return 1 })
+}
+
+// UserUploadCreate 限制创建上传任务，避免大量创建对象和存储会话。
+func (l *RateLimiter) UserUploadCreate() gin.HandlerFunc {
+	return l.userScoped("video:upload:create", "write:all", l.userWrite, l.uploadCreate, func(*gin.Context) float64 { return 1 })
+}
+
+// UserPartURL 按请求体中的 part_numbers 数量计费，签发 50 个 URL 会消耗 50 个令牌。
+func (l *RateLimiter) UserPartURL() gin.HandlerFunc {
+	return l.userScoped("video:upload:part_urls", "write:all", l.userWrite, l.partURL, jsonArrayCost("part_numbers", 100))
+}
+
+// UserUploadComplete 限制完成上传操作，避免高成本对象存储合并请求被重复触发。
+func (l *RateLimiter) UserUploadComplete() gin.HandlerFunc {
+	return l.userScoped("video:upload:complete", "write:all", l.userWrite, l.uploadComplete, func(*gin.Context) float64 { return 1 })
+}
+
+func (l *RateLimiter) userScoped(route, aggregateName string, aggregateRule, routeRule rateRule, cost func(*gin.Context) float64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID, ok := UserIDFrom(c)
+		if !ok {
+			WriteError(c, http.StatusUnauthorized, "需要登录后操作")
 			return
 		}
-		// 看一下有没有超限流
-		if count > int64(perMinute) {
-			// 超了告诉客户端几秒后重试
-			// 60 - time.Now().Unix()%60 算出来离下一个一分钟还有多少秒
-			retryAfter := 60 - time.Now().Unix()%60
-			// 放进请求头里
-			c.Header("Retry-After", strconv.FormatInt(retryAfter, 10))
-			WriteError(c, http.StatusTooManyRequests, "api请求频率超限")
-			// 直接结束api请求
-			return
+		principal := strconv.FormatInt(userID, 10)
+		buckets := []tokenBucket{
+			l.bucket("user", principal, aggregateName, aggregateRule, 1),
+			l.bucket("user", principal, route, routeRule, cost(c)),
 		}
+		l.enforce(c, "user", route, buckets)
+	}
+}
+
+func (l *RateLimiter) bucket(scope, principal, name string, rule rateRule, cost float64) tokenBucket {
+	refillPerSecond := float64(rule.perMinute) / 60
+	// 令牌桶至少要存活到空桶完全补满的时间，否则过早过期会意外恢复整桶额度。
+	ttl := time.Duration(math.Ceil(float64(rule.burst)/refillPerSecond*2*1000)) * time.Millisecond
+	if ttl < time.Minute {
+		ttl = time.Minute
+	}
+	return tokenBucket{
+		key:  rateLimitKey(scope, principal, name),
+		rule: rule,
+		cost: cost,
+		ttl:  ttl,
+	}
+}
+
+func (l *RateLimiter) enforce(c *gin.Context, scope, route string, buckets []tokenBucket) {
+	keys := make([]string, 0, len(buckets))
+	args := make([]any, 0, len(buckets)*4)
+	for _, bucket := range buckets {
+		keys = append(keys, bucket.key)
+		args = append(args,
+			bucket.rule.burst,
+			float64(bucket.rule.perMinute)/60,
+			bucket.cost,
+			bucket.ttl.Milliseconds(),
+		)
+	}
+
+	if l.rdb == nil {
+		slog.WarnContext(c.Request.Context(), "Redis 客户端未初始化，暂时放行限流请求", "scope", scope, "route", route)
 		c.Next()
+		return
+	}
+	result, err := l.rdb.Eval(c.Request.Context(), tokenBucketScript, keys, args...).Slice()
+	if err != nil {
+		// Redis 不可用时沿用项目当前的 fail-open 策略，避免限流依赖故障导致全站不可用。
+		slog.WarnContext(c.Request.Context(), "执行限流检查失败，暂时放行请求", "scope", scope, "route", route, "error", err)
+		c.Next()
+		return
+	}
+	if len(result) != 2 {
+		slog.WarnContext(c.Request.Context(), "限流脚本返回格式无效，暂时放行请求", "scope", scope, "route", route)
+		c.Next()
+		return
+	}
+	allowed, allowedOK := redisInt64(result[0])
+	retryAfter, retryOK := redisInt64(result[1])
+	if !allowedOK || !retryOK {
+		slog.WarnContext(c.Request.Context(), "限流脚本结果类型无效，暂时放行请求", "scope", scope, "route", route)
+		c.Next()
+		return
+	}
+	if allowed == 1 {
+		c.Next()
+		return
+	}
+	if retryAfter < 1 {
+		retryAfter = 1
+	}
+	c.Header("Retry-After", strconv.FormatInt(retryAfter, 10))
+	WriteError(c, http.StatusTooManyRequests, "请求过于频繁，请稍后重试")
+}
+
+func redisInt64(value any) (int64, bool) {
+	switch v := value.(type) {
+	case int64:
+		return v, true
+	case string:
+		parsed, err := strconv.ParseInt(v, 10, 64)
+		return parsed, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func rateLimitKey(scope, principal, rule string) string {
+	// 对 IP 和用户 ID 做摘要，令 Redis key 长度稳定，也不把真实 IP 原文暴露在 key 中。
+	principalHash := sha256.Sum256([]byte(principal))
+	return fmt.Sprintf("ratelimit:%s:%x:%s", scope, principalHash[:12], rule)
+}
+
+func jsonArrayCost(field string, maximum int) func(*gin.Context) float64 {
+	return func(c *gin.Context) float64 {
+		if c.Request.Body == nil {
+			return 1
+		}
+		body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxWeightedRequestBody+1))
+		c.Request.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), c.Request.Body))
+		if err != nil || len(body) > maxWeightedRequestBody {
+			return float64(maximum)
+		}
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return 1
+		}
+		var values []json.RawMessage
+		if err := json.Unmarshal(payload[field], &values); err != nil || len(values) == 0 {
+			return 1
+		}
+		if len(values) > maximum {
+			return float64(maximum)
+		}
+		return float64(len(values))
 	}
 }

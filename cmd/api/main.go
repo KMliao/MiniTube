@@ -140,11 +140,16 @@ func main() {
 	feedHandler := feedhttp.NewFeedHandler(feedSvc)
 	authMW := web.Auth(tokenManager)
 	optionalAuthMW := web.OptionalAuth(tokenManager)
-	ratelimit := web.RateLimit(rdb, cfg.RateLimit.PerMinute)
+	ratelimiter := web.NewRateLimiter(rdb, cfg.RateLimit)
 
 	// 第四步：启动HTTP服务, 不直接 r.Run() 启动，而是自己定义httpserver，这样可以设置超时
 	// 参数中传入路由需要的Handler和中间件
-	r := router.New(userHandler, videoHandler, interactionHandler, feedHandler, authMW, optionalAuthMW, ratelimit)
+	r := router.New(userHandler, videoHandler, interactionHandler, feedHandler, authMW, optionalAuthMW, ratelimiter)
+	// 限流所用的客户端 IP 只接受配置中明确列出的反向代理转发头来源。
+	if err := r.SetTrustedProxies(cfg.App.TrustedProxies); err != nil {
+		log.Error("可信代理配置无效", "error", err)
+		os.Exit(1)
+	}
 	server := &http.Server{
 		// 注意这里的Addr要传入端口，不是ip(阴不阴啊还要自己补个“:”在前面)
 		Addr: ":" + cfg.App.Port,

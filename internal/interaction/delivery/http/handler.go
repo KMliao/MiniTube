@@ -6,11 +6,11 @@ import (
 	"MiniTube/internal/platform/web"
 	"context"
 	"errors"
+	"github.com/gin-gonic/gin"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
-	"github.com/gin-gonic/gin"
 )
 
 // 社交行为的 HTTP 交付层：绑定api/校验 → 调 application → 状态码翻译
@@ -40,21 +40,21 @@ func parseID(c *gin.Context) (int64, bool) {
 }
 
 // 路由注册
-func RegisteredRoutes(rg *gin.RouterGroup, h *InteractionHandler, auth gin.HandlerFunc) {
+func RegisteredRoutes(rg *gin.RouterGroup, h *InteractionHandler, auth gin.HandlerFunc, ratelimiter *web.RateLimiter) {
 	// 鉴权部分
 	// 给视频点赞
-	rg.POST("/videos/:id/like", auth, h.Like)
+	rg.POST("/videos/:id/like", auth, ratelimiter.UserWrite("interaction:like"), h.Like)
 	// 给视频取消点赞
-	rg.DELETE("/videos/:id/like", auth, h.Unlike)
+	rg.DELETE("/videos/:id/like", auth, ratelimiter.UserWrite("interaction:unlike"), h.Unlike)
 	// 给视频发评论
-	rg.POST("/videos/:id/comments", auth, h.AddComment)
+	rg.POST("/videos/:id/comments", auth, ratelimiter.UserWrite("interaction:add_comment"), h.AddComment)
 	// 关注某人
-	rg.POST("/users/:id/follow", auth, h.Follow)
+	rg.POST("/users/:id/follow", auth, ratelimiter.UserWrite("interaction:follow"), h.Follow)
 	// 取关某人
-	rg.DELETE("/users/:id/follow", auth, h.Unfollow)
+	rg.DELETE("/users/:id/follow", auth, ratelimiter.UserWrite("interaction:unfollow"), h.Unfollow)
 	// 公开部分
 	// 获取视频评论分页数据
-	rg.GET("/videos/:id/comments", h.ListComments)
+	rg.GET("/videos/:id/comments", ratelimiter.PublicRead("interaction:video_comments"), h.ListComments)
 
 }
 
@@ -224,4 +224,3 @@ func (h *InteractionHandler) respondError(c *gin.Context, err error) {
 		web.WriteError(c, http.StatusInternalServerError, "内部错误")
 	}
 }
-

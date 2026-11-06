@@ -18,9 +18,10 @@ import (
 
 // 应用相关config结构体定义
 type AppConfig struct {
-	Name string `mapstructure:"name"`
-	Port string `mapstructure:"port"`
-	Env  string `mapstructure:"env"`
+	Name           string   `mapstructure:"name"`
+	Port           string   `mapstructure:"port"`
+	Env            string   `mapstructure:"env"`
+	TrustedProxies []string `mapstructure:"trusted_proxies"`
 }
 
 // 数据库相关config结构体定义
@@ -87,10 +88,29 @@ type CacheConfig struct {
 	NotFoundTTL time.Duration `mapstructure:"not_found_ttl"`
 }
 
-// RateLimitConfig 全站限流配置
-type RateLimitConfig struct {
-	// 每个客户端 IP 每分钟允许的请求数，超过返回 429
+// RateLimitRuleConfig 描述令牌桶的补充速度和可突发容量。
+type RateLimitRuleConfig struct {
+	// PerMinute 是持续补充速度，单位为每分钟令牌数。
 	PerMinute int `mapstructure:"per_minute"`
+	// Burst 是桶最多可积累的令牌数，决定短时间内允许的突发量。
+	Burst int `mapstructure:"burst"`
+}
+
+// RateLimitConfig 按流量来源、身份和操作成本配置多级限流。
+type RateLimitConfig struct {
+	GlobalIP       RateLimitRuleConfig `mapstructure:"global_ip"`
+	PublicIP       RateLimitRuleConfig `mapstructure:"public_ip"`
+	PublicRoute    RateLimitRuleConfig `mapstructure:"public_route"`
+	UserRead       RateLimitRuleConfig `mapstructure:"user_read"`
+	UserReadRoute  RateLimitRuleConfig `mapstructure:"user_read_route"`
+	UserWrite      RateLimitRuleConfig `mapstructure:"user_write"`
+	UserWriteRoute RateLimitRuleConfig `mapstructure:"user_write_route"`
+	AuthAttempt    RateLimitRuleConfig `mapstructure:"auth_attempt"`
+	AuthRoute      RateLimitRuleConfig `mapstructure:"auth_route"`
+	UploadCreate   RateLimitRuleConfig `mapstructure:"upload_create"`
+	UploadPartURL  RateLimitRuleConfig `mapstructure:"upload_part_url"`
+	UploadComplete RateLimitRuleConfig `mapstructure:"upload_complete"`
+	MediaURL       RateLimitRuleConfig `mapstructure:"media_url"`
 }
 
 // Feed流相关配置，主要是榜单重建时间
@@ -102,16 +122,16 @@ type FeedConfig struct {
 // 总config结构体定义，汇总上面的全部
 type Config struct {
 	// 这里也要写注解，别漏了，对应最外层的标签
-	App      AppConfig      `mapstructure:"app"`
-	Database DatabaseConfig `mapstructure:"database"`
-	JWT      JWTConfig      `mapstructure:"jwt"`
-	Storage  StorageConfig  `mapstructure:"storage"`
-	MQ       MQConfig       `mapstructure:"mq"`
-	Worker   WorkerConfig   `mapstructure:"worker"`
-	Redis RedisConfig `mapstructure:"redis"`
-	Cache CacheConfig `mapstructure:"cache"`
+	App       AppConfig       `mapstructure:"app"`
+	Database  DatabaseConfig  `mapstructure:"database"`
+	JWT       JWTConfig       `mapstructure:"jwt"`
+	Storage   StorageConfig   `mapstructure:"storage"`
+	MQ        MQConfig        `mapstructure:"mq"`
+	Worker    WorkerConfig    `mapstructure:"worker"`
+	Redis     RedisConfig     `mapstructure:"redis"`
+	Cache     CacheConfig     `mapstructure:"cache"`
 	RateLimit RateLimitConfig `mapstructure:"ratelimit"`
-	Feed FeedConfig `mapstructure:"feed"`
+	Feed      FeedConfig      `mapstructure:"feed"`
 }
 
 // 对外提供调用viper读取配置的方法，返回配置结构体（指针指针！！） + 错误
@@ -128,6 +148,8 @@ func Load() (*Config, error) {
 	v.SetDefault("app.name", "minitube")
 	v.SetDefault("app.port", "8080")
 	v.SetDefault("app.env", "dev")
+	// 默认不信任任何代理转发头；部署在反向代理后时必须显式配置代理网段。
+	v.SetDefault("app.trusted_proxies", []string{})
 	v.SetDefault("database.host", "127.0.0.1")
 	v.SetDefault("database.port", "3306")
 	v.SetDefault("database.user", "root")
@@ -162,7 +184,32 @@ func Load() (*Config, error) {
 	v.SetDefault("redis.db", 0)
 	v.SetDefault("cache.video_ttl", "10m")
 	v.SetDefault("cache.not_found_ttl", "30s")
-	v.SetDefault("ratelimit.per_minute", 120)
+	v.SetDefault("ratelimit.global_ip.per_minute", 1800)
+	v.SetDefault("ratelimit.global_ip.burst", 300)
+	v.SetDefault("ratelimit.public_ip.per_minute", 180)
+	v.SetDefault("ratelimit.public_ip.burst", 40)
+	v.SetDefault("ratelimit.public_route.per_minute", 120)
+	v.SetDefault("ratelimit.public_route.burst", 30)
+	v.SetDefault("ratelimit.user_read.per_minute", 240)
+	v.SetDefault("ratelimit.user_read.burst", 60)
+	v.SetDefault("ratelimit.user_read_route.per_minute", 120)
+	v.SetDefault("ratelimit.user_read_route.burst", 30)
+	v.SetDefault("ratelimit.user_write.per_minute", 60)
+	v.SetDefault("ratelimit.user_write.burst", 15)
+	v.SetDefault("ratelimit.user_write_route.per_minute", 30)
+	v.SetDefault("ratelimit.user_write_route.burst", 10)
+	v.SetDefault("ratelimit.auth_attempt.per_minute", 10)
+	v.SetDefault("ratelimit.auth_attempt.burst", 3)
+	v.SetDefault("ratelimit.auth_route.per_minute", 6)
+	v.SetDefault("ratelimit.auth_route.burst", 2)
+	v.SetDefault("ratelimit.upload_create.per_minute", 6)
+	v.SetDefault("ratelimit.upload_create.burst", 2)
+	v.SetDefault("ratelimit.upload_part_url.per_minute", 600)
+	v.SetDefault("ratelimit.upload_part_url.burst", 200)
+	v.SetDefault("ratelimit.upload_complete.per_minute", 6)
+	v.SetDefault("ratelimit.upload_complete.burst", 2)
+	v.SetDefault("ratelimit.media_url.per_minute", 30)
+	v.SetDefault("ratelimit.media_url.burst", 10)
 	// 添加上Feed相关配置
 	v.SetDefault("feed.refresh_interval", "1m")
 

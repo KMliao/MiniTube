@@ -69,7 +69,7 @@ func parseID(c *gin.Context) (int64, bool) {
 
 // 新增RegisteredRoutes，把原来在路由绑定路径/挂载中间件的逻辑都放在handler中完成，路由只需调用函数，起到一个瘦身的作用
 // 传入 分组对象 + handler对象 + 还有中间件，就像以前的路由中一样定义路径
-func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc) {
+func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc, ratelimiter *web.RateLimiter) {
 	// 视频分为公开读 + 鉴权写
 	// 公开什么都不要
 	// 写中，创建不需要owner权限，改和删需要owner权限，全部的写都要鉴权
@@ -78,30 +78,30 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc
 		owned := rg.Group("", auth)
 		{
 			// 个人视频列表只暴露登录用户自己的 ready 视频。
-			owned.GET("/mine/ready", h.ListMyReadyVideos)
+			owned.GET("/mine/ready", ratelimiter.UserRead("video:mine_ready"), h.ListMyReadyVideos)
 			// 上传和转码进度只对任务所有者开放，并携带恢复上传所需的文件元数据。
-			owned.GET("/mine/tasks", h.ListMyTasks)
+			owned.GET("/mine/tasks", ratelimiter.UserRead("video:mine_tasks"), h.ListMyTasks)
 			// 动作由请求表示，而不是写在URL中
 			// 插入一个视频并创建上传任务
-			owned.POST("/upload", h.CreateUpload)
+			owned.POST("/upload", ratelimiter.UserUploadCreate(), h.CreateUpload)
 			// 批量申请视频分片直传URL
-			owned.POST("/:id/parts/urls", h.CreateUploadPartURLs)
+			owned.POST("/:id/parts/urls", ratelimiter.UserPartURL(), h.CreateUploadPartURLs)
 			// 查看已完成的上传分片
-			owned.GET("/:id/parts", h.ListUploadedParts)
+			owned.GET("/:id/parts", ratelimiter.UserRead("video:upload_parts"), h.ListUploadedParts)
 			// 申请完成上传任务
-			owned.POST("/:id/complete", h.CompleteUpload)
+			owned.POST("/:id/complete", ratelimiter.UserUploadComplete(), h.CompleteUpload)
 			// 更新一个视频，注意，用:id匹配一个路径参数
-			owned.PATCH("/:id", h.Update)
+			owned.PATCH("/:id", ratelimiter.UserWrite("video:update"), h.Update)
 			// 删除一个视频
-			owned.DELETE("/:id", h.Delete)
+			owned.DELETE("/:id", ratelimiter.UserWrite("video:delete"), h.Delete)
 		}
 		// 这里就是公开部分，直接挂方法
 		// 单个视频用路径参数，没有路径参数说明请求一页视频
-		rg.GET("/:id", h.Get)
-		rg.GET("/", h.List)
-		rg.GET("/:id/play", h.Play)
+		rg.GET("/:id", ratelimiter.PublicRead("video:detail"), h.Get)
+		rg.GET("/", ratelimiter.PublicRead("video:list"), h.List)
+		rg.GET("/:id/play", ratelimiter.PublicMedia("video:play"), h.Play)
 		// M05新增获取封面临时URL
-		rg.GET("/:id/cover", h.Cover)
+		rg.GET("/:id/cover", ratelimiter.PublicMedia("video:cover"), h.Cover)
 	}
 }
 

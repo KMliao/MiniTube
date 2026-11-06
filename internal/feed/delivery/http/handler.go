@@ -52,13 +52,13 @@ func (h *FeedHandler) respondError(c *gin.Context, err error) {
 }
 
 // 路由路径注册
-func RegisterRoutes(rg *gin.RouterGroup, h *FeedHandler, auth, optionalAuth gin.HandlerFunc) {
+func RegisterRoutes(rg *gin.RouterGroup, h *FeedHandler, auth, optionalAuth gin.HandlerFunc, ratelimiter *web.RateLimiter) {
 	// Hot 流仍允许匿名访问；可选鉴权只用于提供登录用户的点赞状态。
-	rg.GET("/hot", optionalAuth, h.Hot)
+	rg.GET("/hot", ratelimiter.PublicRead("feed:hot"), optionalAuth, h.Hot)
 	// 关注流需要登录才能看
-	rg.GET("/following", auth, h.Following)
+	rg.GET("/following", auth, ratelimiter.UserRead("feed:following"), h.Following)
 	// 推荐流同样需要登录：兴趣信号依赖当前用户
-	rg.GET("/recommend", auth, h.Recommend)
+	rg.GET("/recommend", auth, ratelimiter.UserRead("feed:recommend"), h.Recommend)
 }
 
 // api部分
