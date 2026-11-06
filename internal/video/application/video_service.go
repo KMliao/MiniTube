@@ -3,11 +3,14 @@ package application
 import (
 	"MiniTube/internal/video/domain"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"golang.org/x/sync/singleflight"
 	"log/slog"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -52,26 +55,59 @@ var (
 	maxPartURLsPerCall = 100
 )
 
+// S3 分片约束：普通分片至少 5 MiB（这里按 8 MiB 起步），单对象最多 5 TiB、最多 10,000 个分片。
+const (
+	minimumUploadPartSize int64 = 8 * 1024 * 1024
+	partSizeAlignment     int64 = 1024 * 1024
+	maximumUploadPartSize int64 = 5 * 1024 * 1024 * 1024
+	maximumUploadFileSize int64 = 5 * 1024 * 1024 * 1024 * 1024
+)
+
 // CreateUpload 创建视频记录并初始化对象存储分片上传会话。
-// 流程：生成对象 key -> 创建分片会话 -> 组装 uploading 视频 -> 保存视频记录。
-func (s *VideoService) CreateUpload(ctx context.Context, userID int64, title, description string) (*domain.Video, error) {
-	// 1. 生成源视频对象 key，作为本次上传的唯一存储位置。
+// 流程：校验文件元数据 -> 计算并保存分片方案 -> 创建对象存储会话 -> 保存 uploading 视频。
+func (s *VideoService) CreateUpload(ctx context.Context, userID int64, title, description string, fileSize int64, fileSHA256 string) (*domain.Video, error) {
+	// 1. 新客户端提供文件大小和 SHA-256 以启用断点续传；旧客户端可暂时省略两者继续上传。
+	fileSHA256 = strings.ToLower(strings.TrimSpace(fileSHA256))
+	partSize := int64(0)
+	if fileSize != 0 || fileSHA256 != "" {
+		if fileSize <= 0 || fileSize > maximumUploadFileSize || len(fileSHA256) != sha256.Size*2 {
+			return nil, domain.ErrInvalidUploadMetadata
+		}
+		if _, err := hex.DecodeString(fileSHA256); err != nil {
+			return nil, domain.ErrInvalidUploadMetadata
+		}
+		// 指纹用于恢复时确认用户重新选择的是同一个文件；后端不会读取整份文件重新计算哈希。
+		// 旧客户端没有这些元数据时保留原上传行为，但任务列表会标记为不可恢复。
+		partSize = minimumUploadPartSize
+		minimumForPartLimit := (fileSize + int64(maxPartNumber) - 1) / int64(maxPartNumber)
+		if minimumForPartLimit > partSize {
+			partSize = ((minimumForPartLimit + partSizeAlignment - 1) / partSizeAlignment) * partSizeAlignment
+		}
+		if partSize > maximumUploadPartSize {
+			return nil, domain.ErrInvalidUploadMetadata
+		}
+	}
+
+	// 2. 生成源视频对象 key，作为本次上传的唯一存储位置。
 	objectKey, err := domain.NewSourceObjectKey()
 	if err != nil {
 		return nil, fmt.Errorf("生成对象存储Key:%w", err)
 	}
-	// 2. 在对象存储中创建分片上传会话并取得会话 ID。
+	// 3. 在对象存储中创建分片上传会话并取得会话 ID。
 	uploadID, err := s.storage.CreateMultipartUpload(ctx, objectKey)
 	if err != nil {
 		return nil, fmt.Errorf("创建上传任务:%w", err)
 	}
-	// 3. 组装初始状态为 uploading 的视频记录，并持久化。
+	// 4. 组装初始状态为 uploading 的视频记录，并持久化恢复所需的元数据。
 	video := &domain.Video{
 		Title:           title,
 		Description:     description,
 		UserID:          userID,
 		ObjectKey:       objectKey,
 		StorageUploadID: uploadID,
+		FileSize:        fileSize,
+		FileSHA256:      fileSHA256,
+		UploadPartSize:  partSize,
 		// 新建记录的乐观锁版本从 1 开始。
 		Version: 1,
 		Status:  domain.StatusUploading,
@@ -82,31 +118,33 @@ func (s *VideoService) CreateUpload(ctx context.Context, userID int64, title, de
 	return video, nil
 }
 
-// Get 按视频 ID 查询可见视频，优先使用缓存并合并并发回源请求。
-// 流程：读缓存 -> 处理命中或负缓存 -> singleflight 合并回源 -> 二次查缓存 -> 查库并回填缓存。
+// Get 按视频 ID 查询 ready 视频，优先使用缓存并合并并发回源请求。
+// 流程：读 ready 缓存 -> 处理命中或负缓存 -> singleflight 合并回源 -> 二次查缓存 -> 查库并回填 ready 缓存。
 func (s *VideoService) Get(ctx context.Context, id int64) (*domain.Video, error) {
-	// 1. 先读取缓存；命中详情或负缓存时立即返回，缓存错误则记录后继续回源。
+	// 1. 先读取缓存；只有 ready 视频可直接返回，负缓存表示视频不存在。
 	cached, err := s.cache.Get(ctx, id)
 	switch {
 	case errors.Is(err, domain.ErrCacheMiss):
 	case errors.Is(err, domain.ErrCachedNotFound):
 		return nil, domain.ErrVideoNotFound
-	case err == nil:
+	case err == nil && cached != nil && cached.Status == domain.StatusReady:
 		return cached, nil
+	case err == nil:
+		// 兼容 Redis 中尚未过期的旧缓存：转码中的状态不能作为详情缓存命中。
 	default:
 		slog.Warn("视频缓存读取失败", "video_id", id, "error", err)
 	}
 	// 2. 合并同一视频的并发缓存未命中；浏览量不在此处增加，避免并发请求被合并后少计数。
 	v, err, _ := s.sf.Do(fmt.Sprintf("video:%d", id), func() (interface{}, error) {
-		// 3. 等待期间可能已有请求回填缓存，因此回源前再次检查缓存。
+		// 3. 等待期间可能已有请求回填 ready 视频，因此回源前再次检查缓存。
 		cached, err := s.cache.Get(ctx, id)
-		if err == nil {
+		if err == nil && cached != nil && cached.Status == domain.StatusReady {
 			return cached, nil
 		}
 		if errors.Is(err, domain.ErrCachedNotFound) {
 			return nil, domain.ErrVideoNotFound
 		}
-		// 4. 缓存仍未命中时查询数据库；不存在的视频写入负缓存。
+		// 4. 缓存未命中或缓存状态尚未 ready 时查询数据库；不存在的视频写入负缓存。
 		video, err := s.repo.FindByID(ctx, id)
 		if err != nil {
 			if errors.Is(err, domain.ErrVideoNotFound) {
@@ -116,10 +154,11 @@ func (s *VideoService) Get(ctx context.Context, id int64) (*domain.Video, error)
 			}
 			return nil, fmt.Errorf("查找视频 %d: %w", id, err)
 		}
-		// 5. 仅允许已发布状态进入详情缓存并返回给调用方。
-		if !domain.IsPublished(video.Status) {
+		// 5. 公开详情只返回 ready 视频；其他状态由鉴权后的用户任务接口查询。
+		if video.Status != domain.StatusReady {
 			return nil, domain.ErrVideoNotFound
 		}
+		// ready 是转码流程的终态，缓存它无需依赖 Worker 额外清理状态缓存。
 		if putErr := s.cache.Put(ctx, id, video); putErr != nil {
 			slog.Warn("写入视频缓存失败", "video_id", id, "error", putErr)
 		}
@@ -188,6 +227,17 @@ func (s *VideoService) ListReadyByUser(ctx context.Context, userID int64) ([]dom
 	return videos, nil
 }
 
+// ListUserTasks 查询当前用户尚未 ready 的上传与转码任务，供前端恢复上传和展示处理进度。
+// 流程：按当前用户查询未 ready 任务 -> 返回任务状态和已保存的恢复元数据。
+func (s *VideoService) ListUserTasks(ctx context.Context, userID int64) ([]domain.Video, error) {
+	// 1. 仓储只返回当前用户的非 ready 视频；此查询直接访问数据库，不使用公开详情缓存。
+	videos, err := s.repo.ListUserTasks(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("获取用户%d的未完成视频任务: %w", userID, err)
+	}
+	return videos, nil
+}
+
 // Update 更新视频标题或描述，并在保存成功后清除详情缓存。
 // 流程：查询视频 -> 校验所有权和状态 -> 应用非 nil 字段 -> 保存 -> 清除缓存。
 func (s *VideoService) Update(ctx context.Context, userID, videoID int64, title, description *string) (*domain.Video, error) {
@@ -200,7 +250,7 @@ func (s *VideoService) Update(ctx context.Context, userID, videoID int64, title,
 		return nil, domain.ErrNotVideoOwner
 	}
 	// 2. 仅允许 uploaded、processing 或 ready 状态的视频修改元数据。
-	if !domain.IsPublished(video.Status) {
+	if !domain.CanUpdateMetadata(video.Status) {
 		return nil, domain.ErrInvalidUploadStatus
 	}
 	// 3. 只更新调用方实际提供的字段，nil 表示保持原值。
@@ -260,18 +310,18 @@ type UploadPartURL struct {
 
 // normalizePartNumbers 校验分片号、去重并按升序返回。
 func normalizePartNumbers(partNumbers []int) ([]int, error) {
-	// 1. 拒绝空列表和超出单次请求上限的列表。
+	// 1. 拒绝空列表和超过对象存储允许范围的分片列表。
 	if len(partNumbers) == 0 {
 		return nil, fmt.Errorf("必须传入分片号: %w", domain.ErrInvalidUploadParts)
 	}
-	if len(partNumbers) > 100 {
+	if len(partNumbers) > maxPartNumber {
 		return nil, fmt.Errorf("分片号数量超限: %w", domain.ErrInvalidUploadParts)
 	}
 	// 2. 校验分片号范围并去除重复值。
 	seen := make(map[int]bool)
 	out := make([]int, 0, len(partNumbers))
 	for _, v := range partNumbers {
-		if v < 1 || v > 10000 {
+		if v < 1 || v > maxPartNumber {
 			return nil, fmt.Errorf("分片号 %d 无效:%w", v, domain.ErrInvalidUploadParts)
 		}
 		if seen[v] {
@@ -355,6 +405,17 @@ func (s *VideoService) CreateUploadPartURLs(ctx context.Context, userID, videoID
 	if err != nil {
 		return nil, fmt.Errorf("排序分片号:%w", err)
 	}
+	if len(partNumbers) > maxPartURLsPerCall {
+		return nil, fmt.Errorf("单次最多签发%d个分片URL: %w", maxPartURLsPerCall, domain.ErrInvalidUploadParts)
+	}
+	if video.FileSize > 0 && video.UploadPartSize > 0 {
+		expectedParts := int((video.FileSize + video.UploadPartSize - 1) / video.UploadPartSize)
+		for _, number := range partNumbers {
+			if number > expectedParts {
+				return nil, fmt.Errorf("分片序号%d超出文件分片总数%d: %w", number, expectedParts, domain.ErrInvalidUploadParts)
+			}
+		}
+	}
 	// 4. 逐片签发 URL；同一批响应使用统一的过期时间点。
 	expiresAt := time.Now().UTC().Add(s.presignTTL)
 	out := make([]UploadPartURL, 0, len(partNumbers))
@@ -419,6 +480,19 @@ func (s *VideoService) CompleteUpload(ctx context.Context, userID, videoID int64
 	partNumbers, err = normalizePartNumbers(partNumbers)
 	if err != nil {
 		return nil, fmt.Errorf("排序分片号:%w", err)
+	}
+	// 新建任务保存了文件大小和分片方案时，完成请求必须覆盖全部分片且不能有缺号。
+	// 旧任务的元数据为零，保留原有完成行为，避免迁移后已在途的上传无法收尾。
+	if video.FileSize > 0 && video.UploadPartSize > 0 {
+		expectedParts := int((video.FileSize + video.UploadPartSize - 1) / video.UploadPartSize)
+		if len(partNumbers) != expectedParts {
+			return nil, fmt.Errorf("需要%d个分片，实际收到%d个: %w", expectedParts, len(partNumbers), domain.ErrInvalidUploadParts)
+		}
+		for i, number := range partNumbers {
+			if number != i+1 {
+				return nil, fmt.Errorf("分片序号缺失: %w", domain.ErrInvalidUploadParts)
+			}
+		}
 	}
 	// 4. 对象存储负责处理分片 ETag、Complete 响应不确定和最终对象核实；成功返回即代表最终对象存在。
 	if err := s.storage.CompleteMultipartUpload(ctx, uploadID, video.ObjectKey, partNumbers); err != nil {

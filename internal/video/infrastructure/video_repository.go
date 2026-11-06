@@ -38,7 +38,7 @@ func (r *VideoRepository) FindByID(ctx context.Context, id int64) (*domain.Video
 	return &video, nil
 }
 
-// 返回一页视频数据的方法,需要传入 cursor + limit, 返回一个 model.Video 切片
+// List 按游标读取公开可见的 ready 视频，确保转码中的视频不会进入公开列表。
 func (r *VideoRepository) List(ctx context.Context, cursor int64, limit int) ([]domain.Video, error) {
 	// 游标分页思路：
 	// 依赖两个东西：cursor + limit
@@ -50,10 +50,7 @@ func (r *VideoRepository) List(ctx context.Context, cursor int64, limit int) ([]
 	// 只要不执行真正的查询，gorm.db上附加的各种条件都不会执行，且没有顺序之分
 	var videos []domain.Video
 	// 先塞上下文和按id降序，以及查询limit+1条记录
-	// M04多一个Where条件，只查询状态为uploaded的视频
-	// M05相对M04再次升级，Where更换为只有uploaded/processing/ready三个状态可以被公开查询
-	// 使用domain中提供的可查询集合即可
-	q := r.db.WithContext(ctx).Order("id DESC").Where("status IN ?", domain.PublishedStatuses).Limit(limit + 1)
+	q := r.db.WithContext(ctx).Order("id DESC").Where("status = ?", domain.StatusReady).Limit(limit + 1)
 	// 如果不是第一页就筛掉之前看过的记录
 	if cursor != 0 {
 		q = q.Where("id < ?", cursor)
@@ -74,6 +71,19 @@ func (r *VideoRepository) ListReadyByUser(ctx context.Context, userID int64) ([]
 		Order("id DESC").
 		Find(&videos).Error; err != nil {
 		return nil, fmt.Errorf("查询用户%d的ready视频: %w", userID, err)
+	}
+	return videos, nil
+}
+
+// ListUserTasks 返回当前用户的上传和转码任务，不经过 Redis 详情缓存。
+func (r *VideoRepository) ListUserTasks(ctx context.Context, userID int64) ([]domain.Video, error) {
+	// 用户任务页需要查看处理中及失败状态；查询条件同时限定 owner，避免暴露他人的任务。
+	videos := make([]domain.Video, 0)
+	if err := r.db.WithContext(ctx).
+		Where("user_id = ? AND status IN ?", userID, domain.UserTaskStatuses).
+		Order("id DESC").
+		Find(&videos).Error; err != nil {
+		return nil, fmt.Errorf("查询用户%d的上传与转码任务: %w", userID, err)
 	}
 	return videos, nil
 }
@@ -116,6 +126,10 @@ func updateVideo(ctx context.Context, db *gorm.DB, video *domain.Video) error {
 			// M04漏的两个字段
 			"object_key":        video.ObjectKey,
 			"storage_upload_id": video.StorageUploadID,
+			// 状态流转和元数据更新时一并保留上传恢复信息。
+			"file_size":        video.FileSize,
+			"file_sha256":      video.FileSHA256,
+			"upload_part_size": video.UploadPartSize,
 			// M05多的两个字段，转码产物位置和封面位置
 			"rendition_object_key": video.RenditionObjectKey,
 			"cover_object_key":     video.CoverObjectKey,

@@ -17,18 +17,26 @@ const (
 	StatusFailed     = "failed"
 )
 
-// PublishedStatuses 列出允许查询视频详情和修改元数据的状态。
-var PublishedStatuses = []string{StatusUploaded, StatusProcessing, StatusReady}
+// EditableStatuses 列出允许用户修改标题和描述的视频状态。
+var EditableStatuses = []string{StatusUploaded, StatusProcessing, StatusReady}
 
-// IsPublished 判断视频是否处于可查询详情和修改元数据的状态。
-func IsPublished(status string) bool {
-	for _, s := range PublishedStatuses {
+// CanUpdateMetadata 判断视频当前是否允许修改标题和描述。
+func CanUpdateMetadata(status string) bool {
+	for _, s := range EditableStatuses {
 		if s == status {
 			return true
 		}
 	}
 	return false
 }
+
+// IsPublished 判断视频是否已完成转码并可对外公开；上传和处理中状态不算已发布。
+func IsPublished(status string) bool {
+	return status == StatusReady
+}
+
+// UserTaskStatuses 列出用户任务页展示的未 ready 状态，包含上传、转码中和失败任务。
+var UserTaskStatuses = []string{StatusUploading, StatusUploaded, StatusProcessing, StatusFailed}
 
 // CanDelete 判断视频当前是否允许通过视频删除接口移除。
 // 转码任务可能仍待投递或正在由 Worker 执行，因此 uploaded 和 processing 状态不可删除；

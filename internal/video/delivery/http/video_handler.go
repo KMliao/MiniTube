@@ -33,6 +33,8 @@ func (h *VideoHandler) respondError(c *gin.Context, err error) {
 		web.WriteError(c, http.StatusConflict, "视频被其他人修改，请重试")
 	case errors.Is(err, domain.ErrInvalidUploadStatus):
 		web.WriteError(c, http.StatusConflict, "上传任务状态无效")
+	case errors.Is(err, domain.ErrInvalidUploadMetadata):
+		web.WriteError(c, http.StatusBadRequest, "上传文件大小或 SHA-256 无效")
 	case errors.Is(err, domain.ErrUploadNotFound):
 		web.WriteError(c, http.StatusConflict, "上传任务不存在")
 	case errors.Is(err, domain.ErrInvalidUploadParts):
@@ -77,6 +79,8 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc
 		{
 			// 个人视频列表只暴露登录用户自己的 ready 视频。
 			owned.GET("/mine/ready", h.ListMyReadyVideos)
+			// 上传和转码进度只对任务所有者开放，并携带恢复上传所需的文件元数据。
+			owned.GET("/mine/tasks", h.ListMyTasks)
 			// 动作由请求表示，而不是写在URL中
 			// 插入一个视频并创建上传任务
 			owned.POST("/upload", h.CreateUpload)
@@ -115,16 +119,15 @@ func (h *VideoHandler) CreateUpload(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c, videoRequestTimeout)
 	defer cancel()
-	video, err := h.svc.CreateUpload(ctx, userID, req.Title, req.Description)
+	video, err := h.svc.CreateUpload(ctx, userID, req.Title, req.Description, req.FileSize, req.FileSHA256)
 	if err != nil {
 		h.respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, NewVideoResponse(video))
+	c.JSON(http.StatusCreated, NewUploadTaskResponse(video))
 }
 
-// 用id查找一个视频，id以路径参数提供，调用这个定义好的解析方法从URL中拿出来
-// 拿一个视频不需要登录，拿一页视频也同理
+// 按路径参数查询一个 ready 视频；公开视频详情和 ready 列表均不需要登录。
 func (h *VideoHandler) Get(c *gin.Context) {
 	videoID, ok := parseID(c)
 	if !ok {
@@ -203,6 +206,23 @@ func (h *VideoHandler) ListMyReadyVideos(c *gin.Context) {
 	c.JSON(http.StatusOK, NewReadyVideosResponse(videos))
 }
 
+// ListMyTasks 返回当前登录用户的未 ready 上传与转码任务。
+func (h *VideoHandler) ListMyTasks(c *gin.Context) {
+	userID, ok := web.UserIDFrom(c)
+	if !ok {
+		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), videoRequestTimeout)
+	defer cancel()
+	tasks, err := h.svc.ListUserTasks(ctx, userID)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, NewUploadTasksResponse(tasks))
+}
+
 // 更新指定视频（需要鉴权 + 验owner）
 // 视频id以路径参数提供，用户id以中间件中的统一读取函数提供
 // service内部负责校验owner
@@ -270,7 +290,7 @@ func (h *VideoHandler) CreateUploadPartURLs(c *gin.Context) {
 		web.WriteError(c, http.StatusBadRequest, "视频ID无效")
 		return
 	}
-	// 涉及一堆分片的用这个请求体，包括申请URL和申请完成上传任务
+	// 每次签发请求最多包含 100 个分片号，较大的文件由前端分批申请。
 	var req UploadPartsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		// 把err.Error()附上去有详细信息
@@ -321,8 +341,8 @@ func (h *VideoHandler) CompleteUpload(c *gin.Context) {
 		web.WriteError(c, http.StatusBadRequest, "视频ID无效")
 		return
 	}
-	// 涉及一堆分片的用这个请求体，包括申请URL和申请完成上传任务
-	var req UploadPartsRequest
+	// Complete 必须一次提交整个分片清单；与每次最多签发 100 个 URL 的请求分开限制。
+	var req CompleteUploadRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		web.WriteError(c, http.StatusBadRequest, "无效请求："+err.Error())
 		return

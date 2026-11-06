@@ -14,11 +14,19 @@ type CreateUploadRequest struct {
 	Title string `json:"title" binding:"required,max=128"`
 	// 描述可以没有
 	Description string `json:"description" binding:"max=1024"`
+	// FileSize 和 FileSHA256 成对提供时启用断点续传元数据；省略两者可兼容旧客户端。
+	FileSize   int64  `json:"file_size" binding:"omitempty,gt=0"`
+	FileSHA256 string `json:"file_sha256" binding:"omitempty,len=64"`
 }
 
-// 分片上传请求体，服务于签发临时上传URLs和完成上传任务这两个需要传入一堆分片号的请求
+// UploadPartsRequest 用于申请分片上传 URL；每次最多为 100 个分片签发地址。
 type UploadPartsRequest struct {
 	PartNumbers []int `json:"part_numbers" binding:"required,min=1,max=100,dive,min=1,max=10000"`
+}
+
+// CompleteUploadRequest 允许一次提交完整上传所需的全部分片号，最多符合 S3 的 10,000 片限制。
+type CompleteUploadRequest struct {
+	PartNumbers []int `json:"part_numbers" binding:"required,min=1,max=10000,dive,min=1,max=10000"`
 }
 
 type UpdateVideoRequest struct {
@@ -38,7 +46,7 @@ type VideoResponse struct {
 	UserID      int64  `json:"user_id"`
 	Title       string `json:"title"`
 	Description string `json:"description"`
-	// 表示视频的处理状态，留待后续上传转码使用
+	// 表示视频处理状态；公开视频接口只返回 ready，其他状态由用户任务接口展示。
 	Status string `json:"status"`
 	// “乐观锁”的核心，用于感知是否被别的线程修改过
 	Version   int64     `json:"version"`
@@ -58,6 +66,21 @@ type VideoListResponse struct {
 // ready 视频列表不分页，使用单独响应避免返回无意义的游标字段。
 type ReadyVideosResponse struct {
 	Videos []VideoResponse `json:"videos"`
+}
+
+// UploadTaskResponse 只用于当前用户的上传任务接口，包含断点续传需要的文件元数据。
+type UploadTaskResponse struct {
+	VideoResponse
+	FileSize   int64  `json:"file_size"`
+	FileSHA256 string `json:"file_sha256"`
+	PartSize   int64  `json:"part_size"`
+	// CanResume 表示任务状态和数据库元数据允许尝试续传；对象存储会话仍需由分片查询接口确认。
+	CanResume bool `json:"can_resume"`
+}
+
+// UploadTasksResponse 返回当前登录用户所有未 ready 的上传及转码任务。
+type UploadTasksResponse struct {
+	Tasks []UploadTaskResponse `json:"tasks"`
 }
 
 // 一个分片的限时直传URL响应
@@ -122,6 +145,27 @@ func NewReadyVideosResponse(items []domain.Video) ReadyVideosResponse {
 		out = append(out, NewVideoResponse(&v))
 	}
 	return ReadyVideosResponse{Videos: out}
+}
+
+// NewUploadTaskResponse 将用户任务及其续传元数据转换为 HTTP 响应。
+func NewUploadTaskResponse(video *domain.Video) UploadTaskResponse {
+	return UploadTaskResponse{
+		VideoResponse: NewVideoResponse(video),
+		FileSize:      video.FileSize,
+		FileSHA256:    video.FileSHA256,
+		PartSize:      video.UploadPartSize,
+		CanResume: video.Status == domain.StatusUploading && video.FileSize > 0 &&
+			video.FileSHA256 != "" && video.UploadPartSize > 0 && video.StorageUploadID != "",
+	}
+}
+
+// NewUploadTasksResponse 转换用户任务列表，并确保空列表序列化为 []。
+func NewUploadTasksResponse(items []domain.Video) UploadTasksResponse {
+	tasks := make([]UploadTaskResponse, 0, len(items))
+	for i := range items {
+		tasks = append(tasks, NewUploadTaskResponse(&items[i]))
+	}
+	return UploadTasksResponse{Tasks: tasks}
 }
 
 // 返回一堆分片的限时直传URL响应，注意传入的是业务层定义的直传URL业务形状
