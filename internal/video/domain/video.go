@@ -16,6 +16,10 @@ type Video struct {
 	Description string `gorm:"not null;size:1024;default:''"`
 	// 视频处理状态由服务端维护：新任务从 uploading 开始，对外公开时必须为 ready。
 	Status string `gorm:"not null;size:16;index:idx_videos_status_id,priority:1;index:idx_videos_user_status_id,priority:2"`
+	// TranscodeClaimToken 标识当前领取转码任务的 worker；空值表示没有有效领取者。
+	TranscodeClaimToken *string `gorm:"column:transcode_claim_token;type:char(32)"`
+	// TranscodeLeaseUntil 是领取租约的到期时间；worker 崩溃后可在租约过期时重新领取。
+	TranscodeLeaseUntil *time.Time `gorm:"column:transcode_lease_until"`
 	// 乐观锁计数器，跟id类似，默认值1，但是不要自动递增！！应该是修改后手动递增
 	Version int64 `gorm:"not null;default:1"`
 	// 去除M02中定义的PlayURL和CoverURL（不允许用户上传一个外部视频的引用）
@@ -63,4 +67,8 @@ type VideoRepository interface {
 	Save(ctx context.Context, video *Video) error
 	// SaveAndEnqueueTranscode 原子地保存视频状态并写入转码outbox事件。
 	SaveAndEnqueueTranscode(ctx context.Context, video *Video, job TranscodeJob) error
+	// TryClaimTranscode 原子领取尚未处理或租约已过期的转码任务；未领取时返回状态及数据库计算的剩余租约时长。
+	TryClaimTranscode(ctx context.Context, videoID int64, claimToken string, leaseDuration time.Duration) (*TranscodeClaimResult, error)
+	// ReleaseTranscodeClaim 仅释放令牌匹配的领取；重复释放或旧 worker 释放新租约都不会影响当前领取者。
+	ReleaseTranscodeClaim(ctx context.Context, videoID int64, claimToken string) error
 }

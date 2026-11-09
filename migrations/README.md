@@ -7,6 +7,7 @@
 - `000003_outbox_single_dispatcher.up.sql`：移除单 API 实例不需要的租约字段。
 - `000004_video_upload_resume_metadata.up.sql`：保存文件大小、SHA-256 和固定分片大小，支持登录后恢复上传。
 - `000005_feed_query_indexes.up.sql`：为推荐流的评论作者兴趣查询增加复合索引，并删除被视频复合索引覆盖的旧单列索引。
+- `000006_video_transcode_claim_lease.up.sql`：增加 worker 转码任务的领取令牌和到期租约，避免重复消息并发转码，并允许崩溃任务过期后重新领取。
 - 对应的 `.down.sql`：按版本回滚。
 
 ## 执行
@@ -25,11 +26,13 @@ Get-Content migrations\000002_transcode_outbox.up.sql -Raw | mysql -h 127.0.0.1 
 Get-Content migrations\000003_outbox_single_dispatcher.up.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
 Get-Content migrations\000004_video_upload_resume_metadata.up.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
 Get-Content migrations\000005_feed_query_indexes.up.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
+Get-Content migrations\000006_video_transcode_claim_lease.up.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
 ```
 
 已有数据库需要按版本顺序补齐尚未应用的 migration。回滚时先回滚较新的版本：
 
 ```powershell
+Get-Content migrations\000006_video_transcode_claim_lease.down.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
 Get-Content migrations\000005_feed_query_indexes.down.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
 Get-Content migrations\000004_video_upload_resume_metadata.down.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
 Get-Content migrations\000003_outbox_single_dispatcher.down.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube

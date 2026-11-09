@@ -44,6 +44,23 @@ var (
 	ErrCoverNotFound = errors.New("video cover not found")
 )
 
+// TranscodeClaimResult 描述一次原子领取尝试，以及发生竞争时的数据库计算等待时长。
+type TranscodeClaimResult struct {
+	Video      *Video
+	Claimed    bool
+	RetryAfter time.Duration
+}
+
+// TranscodeClaimBusyError 表示任务仍由其他 worker 处理，或领取租约刚到期需要短暂等待后重试。
+// 消费者会把消息延迟到租约到期后重试，不计入转码失败次数。
+type TranscodeClaimBusyError struct {
+	RetryAfter time.Duration
+}
+
+func (e *TranscodeClaimBusyError) Error() string {
+	return fmt.Sprintf("转码任务已被其他worker领取，约 %s 后可重新领取", e.RetryAfter)
+}
+
 // 转码消息队列的消息体的样子
 type TranscodeJob struct {
 	// 转码任务的ID
@@ -80,13 +97,31 @@ type TranscodeOutboxEvent struct {
 
 func (TranscodeOutboxEvent) TableName() string { return "transcode_outbox" }
 
-// 生成唯一转码任务ID的方法，依然是128bit随机字符串
-func NewEventID() (string, error) {
+// 生成供事件 ID 和 worker 领取令牌复用的 128 位随机标识。
+func newRandomID() (string, error) {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("生成EventID错误:%w", err)
+		return "", err
 	}
 	return hex.EncodeToString(buf), nil
+}
+
+// NewEventID 生成唯一转码事件 ID。
+func NewEventID() (string, error) {
+	id, err := newRandomID()
+	if err != nil {
+		return "", fmt.Errorf("生成EventID错误:%w", err)
+	}
+	return id, nil
+}
+
+// NewTranscodeClaimToken 为每次领取生成独立令牌，避免旧 worker 误释放后续租约。
+func NewTranscodeClaimToken() (string, error) {
+	token, err := newRandomID()
+	if err != nil {
+		return "", fmt.Errorf("生成转码领取令牌错误:%w", err)
+	}
+	return token, nil
 }
 
 // 转码任务生产者接口

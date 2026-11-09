@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"gorm.io/gorm"
+	"time"
 )
 
 type VideoRepository struct {
@@ -88,6 +89,78 @@ func (r *VideoRepository) ListUserTasks(ctx context.Context, userID int64) ([]do
 	return videos, nil
 }
 
+// TryClaimTranscode 用条件更新原子领取转码任务；竞争失败时由 MySQL 计算剩余租约时间，避免应用时区差异。
+func (r *VideoRepository) TryClaimTranscode(ctx context.Context, videoID int64, claimToken string, leaseDuration time.Duration) (*domain.TranscodeClaimResult, error) {
+	if claimToken == "" || leaseDuration <= 0 {
+		return nil, fmt.Errorf("转码领取令牌或租约时长无效")
+	}
+
+	var video domain.Video
+	claimResult := &domain.TranscodeClaimResult{}
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 只有 uploaded 或租约为空/已过期的 processing 记录可被抢占；UPDATE 的条件判断和写入由 MySQL 原子完成。
+		result := tx.Model(&domain.Video{}).
+			Where("id = ? AND (status = ? OR (status = ? AND (transcode_lease_until IS NULL OR transcode_lease_until <= UTC_TIMESTAMP(3))))",
+				videoID, domain.StatusUploaded, domain.StatusProcessing).
+			Updates(map[string]any{
+				"status":                domain.StatusProcessing,
+				"transcode_claim_token": claimToken,
+				"transcode_lease_until": gorm.Expr("TIMESTAMPADD(MICROSECOND, ?, UTC_TIMESTAMP(3))", leaseDuration.Microseconds()),
+				"version":               gorm.Expr("version + 1"),
+			})
+		if result.Error != nil {
+			return fmt.Errorf("原子领取视频%d的转码任务: %w", videoID, result.Error)
+		}
+
+		if result.RowsAffected == 0 {
+			// 一并读取状态和数据库时钟算出的剩余租约，避免 DATETIME 被本地时区解析后误算消息延迟。
+			var snapshot struct {
+				domain.Video
+				RetryAfterMicros int64 `gorm:"column:retry_after_micros"`
+			}
+			if err := tx.Model(&domain.Video{}).
+				Select("videos.*, GREATEST(COALESCE(TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(3), transcode_lease_until), 0), 0) AS retry_after_micros").
+				Where("id = ?", videoID).First(&snapshot).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return domain.ErrVideoNotFound
+				}
+				return fmt.Errorf("读取视频%d的转码领取状态: %w", videoID, err)
+			}
+			claimResult.Video = &snapshot.Video
+			claimResult.RetryAfter = time.Duration(snapshot.RetryAfterMicros) * time.Microsecond
+			return nil
+		}
+
+		// 在同一事务内读回本次领取的记录和版本，后续完成状态仍走乐观锁保存。
+		if err := tx.Where("id = ? AND transcode_claim_token = ?", videoID, claimToken).First(&video).Error; err != nil {
+			return fmt.Errorf("读取已领取的视频%d: %w", videoID, err)
+		}
+		claimResult.Video = &video
+		claimResult.Claimed = true
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return claimResult, nil
+}
+
+// ReleaseTranscodeClaim 只清理由当前领取令牌持有的租约，旧 worker 无法清除新 worker 的租约。
+func (r *VideoRepository) ReleaseTranscodeClaim(ctx context.Context, videoID int64, claimToken string) error {
+	result := r.db.WithContext(ctx).Model(&domain.Video{}).
+		Where("id = ? AND transcode_claim_token = ?", videoID, claimToken).
+		Updates(map[string]any{
+			"transcode_claim_token": nil,
+			"transcode_lease_until": nil,
+			"version":               gorm.Expr("version + 1"),
+		})
+	if result.Error != nil {
+		return fmt.Errorf("释放视频%d的转码领取租约: %w", videoID, result.Error)
+	}
+	// 令牌不匹配表示租约已释放、任务已完成或已被新 worker 接管，按幂等释放处理。
+	return nil
+}
+
 // 补充一些gorm的基础知识
 // 增查删都必然递一个 model struct 进去（增递要插入的行，查递接收结果的行/切片，删递一个表明身份的空实例），GORM 从它认表
 // 唯独「用 map 更新」例外——map[string]any 里只有列名和值，没有任何 Go 类型信息，GORM 不知道该去哪张表
@@ -123,6 +196,9 @@ func updateVideo(ctx context.Context, db *gorm.DB, video *domain.Video) error {
 			"title":       video.Title,
 			"description": video.Description,
 			"status":      video.Status,
+			// 领取令牌和租约随状态一起保存；处理完成/失败时置空以允许后续清理。
+			"transcode_claim_token": video.TranscodeClaimToken,
+			"transcode_lease_until": video.TranscodeLeaseUntil,
 			// M04漏的两个字段
 			"object_key":        video.ObjectKey,
 			"storage_upload_id": video.StorageUploadID,

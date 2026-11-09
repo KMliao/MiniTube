@@ -106,7 +106,7 @@ Compose 中三个角色分别使用 `API_MAX_OPEN_CONNS`、`WORKER_MAX_OPEN_CONN
 
 ## 数据库迁移
 
-首次启动时，MySQL 容器会在空数据卷初始化期间按顺序执行 `migrations/` 中的五个 `.up.sql` 文件，再报告健康状态；API、scheduler 和 worker 会等数据库健康后启动。MySQL 只会对空数据卷执行初始化脚本，已有数据卷不会重复执行。
+首次启动时，MySQL 容器会在空数据卷初始化期间按顺序执行 `migrations/` 中的六个 `.up.sql` 文件，再报告健康状态；API、scheduler 和 worker 会等数据库健康后启动。MySQL 只会对空数据卷执行初始化脚本，已有数据卷不会重复执行。
 
 已有数据库需要升级时，应先备份，再按版本顺序应用尚未执行的 migration；不要对已有数据卷使用 `down -v`，这会连同数据库数据一起删除。
 

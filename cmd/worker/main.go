@@ -57,7 +57,7 @@ func main() {
 	covers := videoinfra.NewFFmpegCoverGenerator(store, cfg.Worker.FFmpegPath)
 
 	// 用FFmpeg服务和封面截取服务初始化Worker业务服务,准备往MQ消费者里插线
-	mediaSvc := videoapp.NewMediaService(videoinfra.NewVideoRepository(db), transcoder, covers)
+	mediaSvc := videoapp.NewMediaService(videoinfra.NewVideoRepository(db), transcoder, covers, cfg.Worker.JobTimeout)
 
 	// 转码任务消费者声明,插入Worker业务服务
 	consumer := videoinfra.NewRabbitMQMediaConsumer(conn, mediaSvc, cfg.Worker.MaxRetry, cfg.Worker.JobTimeout)

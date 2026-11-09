@@ -5,9 +5,11 @@ import (
 	"MiniTube/internal/video/domain"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -24,8 +26,9 @@ import (
 // 队列/交换机/配置常量
 const (
 	// 转码主队列和交换机
-	mediaQueue    = "media.transcode"
-	mediaExchange = "minitube.media"
+	mediaQueue           = "media.transcode"
+	mediaExchange        = "minitube.media"
+	mediaClaimRetryQueue = "media.transcode.claim-retry"
 	// 死信队列和死信交换机
 	mediaDLQ = "media.transcode.dlq"
 	mediaDLX = "minitube.media.dlx"
@@ -55,6 +58,13 @@ func declareMediaTopology(ch *amqp.Channel) error {
 	}
 	if _, err := ch.QueueDeclare(mediaDLQ, true, false, false, false, nil); err != nil {
 		return fmt.Errorf("声明死信队列: %w", err)
+	}
+	// 领取冲突消息先进入延迟队列，租约到期后通过死信路由回到主队列重新竞争。
+	if _, err := ch.QueueDeclare(mediaClaimRetryQueue, true, false, false, false, amqp.Table{
+		"x-dead-letter-exchange":    mediaExchange,
+		"x-dead-letter-routing-key": mediaRoutingKey,
+	}); err != nil {
+		return fmt.Errorf("声明转码领取冲突延迟队列: %w", err)
 	}
 	// 分别绑定主队列和死信队列到交换机上
 	// 它们的key相同，但是交换机不同，所以没问题
@@ -246,6 +256,44 @@ func republishWithRetryCount(ctx context.Context, ch *amqp.Channel, d amqp.Deliv
 	return nil
 }
 
+// republishAfterClaimLease 暂存重复任务直到当前领取租约结束，不增加业务转码失败次数。
+func republishAfterClaimLease(ctx context.Context, ch *amqp.Channel, d amqp.Delivery, delay time.Duration) error {
+	if delay <= 0 {
+		delay = time.Second
+	}
+	delayMilliseconds := delay.Milliseconds()
+	if time.Duration(delayMilliseconds)*time.Millisecond < delay {
+		delayMilliseconds++
+	}
+	if delayMilliseconds < 1 {
+		delayMilliseconds = 1
+	}
+
+	confirm, err := ch.PublishWithDeferredConfirmWithContext(
+		ctx,
+		"", mediaClaimRetryQueue, false, false,
+		amqp.Publishing{
+			ContentType:  d.ContentType,
+			DeliveryMode: amqp.Persistent,
+			MessageId:    d.MessageId,
+			Headers:      d.Headers,
+			Expiration:   strconv.FormatInt(delayMilliseconds, 10),
+			Body:         d.Body,
+		},
+	)
+	if err != nil {
+		return fmt.Errorf("延迟重投已被领取的转码任务: %w", err)
+	}
+	ok, err := confirm.WaitContext(ctx)
+	if err != nil {
+		return fmt.Errorf("等待领取冲突重投确认: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("领取冲突重投被 broker 拒绝")
+	}
+	return nil
+}
+
 // 一个转码任务的生命周期，调用到上面的 读重试次数 + 带计数重发布 + 投递死信的三个函数
 func (c *RabbitMQMediaConsumer) handle(ctx context.Context, ch *amqp.Channel, d amqp.Delivery) {
 	// 准备一个转码消息体，把消息中的消息体反序列化到上面解码
@@ -269,6 +317,20 @@ func (c *RabbitMQMediaConsumer) handle(ctx context.Context, ch *amqp.Channel, d 
 		// 注意是err == nil，说明没问题，那么就尝试确认消息
 		if ackErr := d.Ack(false); ackErr != nil {
 			slog.Error("确认转码任务失败", "event_id", job.EventID, "error", ackErr)
+		}
+		return
+	}
+	var claimBusy *domain.TranscodeClaimBusyError
+	if errors.As(processJobERR, &claimBusy) {
+		// 有效租约代表其他 worker 正在处理；延迟副本不计入转码失败重试次数。
+		delay := claimBusy.RetryAfter + 250*time.Millisecond
+		if err := republishAfterClaimLease(ctx, ch, d, delay); err != nil {
+			slog.Error("延迟重投领取冲突任务失败", "event_id", job.EventID, "error", err)
+			_ = d.Nack(false, true)
+			return
+		}
+		if err := d.Ack(false); err != nil {
+			slog.Error("确认已延迟的重复转码任务失败", "event_id", job.EventID, "error", err)
 		}
 		return
 	}
@@ -341,7 +403,7 @@ func (c *RabbitMQMediaConsumer) Run(ctx context.Context) error {
 		select {
 		// 第一种情况
 		// ctx.Done() 返回的是一个 channel，平时不会有人往里面发值
-        // context 取消时，这个 channel 会被 close，如果close，尝试从里面取值就会立刻返回零值，这个case就可以被命中
+		// context 取消时，这个 channel 会被 close，如果close，尝试从里面取值就会立刻返回零值，这个case就可以被命中
 		// 其他情况下都是被阻塞，就不命中
 		case <-ctx.Done():
 			// 阻塞在这里，等在途任务结束
