@@ -473,7 +473,7 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 	for _, entry := range entries {
 		video, ok := byID[entry.VideoID]
 		if !ok {
-			// 视频可能在会话创建后被删除；跳过该条并保留会话中其他条目的顺序。
+			// 视频资料可能在会话创建后变得不可用；跳过该条并保留其他条目的顺序。
 			continue
 		}
 		video.LikeCount = entry.LikeCount

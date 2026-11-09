@@ -25,7 +25,7 @@ func NewMediaService(repo domain.VideoRepository, transcoder domain.Transcoder, 
 // ProcessJob 处理一条转码任务，并推进视频状态至 ready。
 // 流程：查询视频 -> 判断任务是否仍有效 -> 标记 processing -> 转码和生成封面 -> 保存产物并标记 ready。
 func (s *MediaService) ProcessJob(ctx context.Context, job domain.TranscodeJob) error {
-	// 1. 按任务中的视频 ID 读取记录；已删除视频对应的消息视为过期并确认。
+	// 1. 按任务中的视频 ID 读取记录；记录不存在说明消息已失去处理目标，按过期消息确认。
 	video, err := s.repo.FindByID(ctx, job.VideoID)
 	if err != nil {
 		if errors.Is(err, domain.ErrVideoNotFound) {
@@ -69,7 +69,7 @@ func (s *MediaService) ProcessJob(ctx context.Context, job domain.TranscodeJob) 
 // MarkFailed 将仍处于转码流程中的视频标记为 failed。
 // 流程：查询视频 -> 仅接受 uploaded 或 processing 状态 -> 保存 failed 状态。
 func (s *MediaService) MarkFailed(ctx context.Context, videoID int64) error {
-	// 1. 查询视频；视频已删除时不再需要更新状态。
+	// 1. 查询视频；记录不存在时没有可更新的转码状态，按过期任务处理。
 	video, err := s.repo.FindByID(ctx, videoID)
 	if err != nil {
 		if errors.Is(err, domain.ErrVideoNotFound) {

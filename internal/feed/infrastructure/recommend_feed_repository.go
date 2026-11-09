@@ -223,7 +223,7 @@ func (r *RecommendFeedRepository) Reset(ctx context.Context, userID int64, sessi
 // 并因 53 > 40 返回 hasMore=true；offset=40 时最多读到第 52 位，hasMore=false。
 //
 // 返回的 hasMore 表示 Redis 会话榜单中还有后续条目；application 回源视频资料时，
-// 如果视频已删除或不再是 ready 状态，可能会跳过该条，因此不保证响应视频数达到 limit。
+// 如果视频记录缺失或不再是 ready 状态，application 可能跳过该条，因此不保证响应视频数达到 limit。
 // 成功读取后会刷新会话过期时间；长时间未翻页的会话过期后，继续使用游标会得到无效游标错误。
 func (r *RecommendFeedRepository) Page(ctx context.Context, userID int64, sessionID string, offset int64, limit int) ([]domain.RecommendationEntry, bool, error) {
 	if offset < 0 || limit <= 0 {

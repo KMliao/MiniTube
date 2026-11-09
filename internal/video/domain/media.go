@@ -38,17 +38,6 @@ func IsPublished(status string) bool {
 // UserTaskStatuses 列出用户任务页展示的未 ready 状态，包含上传、转码中和失败任务。
 var UserTaskStatuses = []string{StatusUploading, StatusUploaded, StatusProcessing, StatusFailed}
 
-// CanDelete 判断视频当前是否允许通过视频删除接口移除。
-// 转码任务可能仍待投递或正在由 Worker 执行，因此 uploaded 和 processing 状态不可删除；
-// 只有转码流程结束的 ready、failed 状态允许删除。
-func CanDelete(status string) bool {
-	switch status {
-	case StatusReady, StatusFailed:
-		return true
-	}
-	return false
-}
-
 // 领域错误
 var (
 	// 视频还没有 Worker 生成的封面（转码未完成）。

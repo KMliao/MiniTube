@@ -70,9 +70,7 @@ func parseID(c *gin.Context) (int64, bool) {
 // 新增RegisteredRoutes，把原来在路由绑定路径/挂载中间件的逻辑都放在handler中完成，路由只需调用函数，起到一个瘦身的作用
 // 传入 分组对象 + handler对象 + 还有中间件，就像以前的路由中一样定义路径
 func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc, ratelimiter *web.RateLimiter) {
-	// 视频分为公开读 + 鉴权写
-	// 公开什么都不要
-	// 写中，创建不需要owner权限，改和删需要owner权限，全部的写都要鉴权
+	// 视频分为公开读取和鉴权写入；修改元数据时由 service 校验视频所有权。
 	{
 		// 再分一组owned出来，但是不匹配任何前缀，只挂上鉴权中间件，owner验证由service完成
 		owned := rg.Group("", auth)
@@ -92,8 +90,6 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc
 			owned.POST("/:id/complete", ratelimiter.UserUploadComplete(), h.CompleteUpload)
 			// 更新一个视频，注意，用:id匹配一个路径参数
 			owned.PATCH("/:id", ratelimiter.UserWrite("video:update"), h.Update)
-			// 删除一个视频
-			owned.DELETE("/:id", ratelimiter.UserWrite("video:delete"), h.Delete)
 		}
 		// 这里就是公开部分，直接挂方法
 		// 单个视频用路径参数，没有路径参数说明请求一页视频
@@ -250,30 +246,6 @@ func (h *VideoHandler) Update(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, NewVideoResponse(video))
-}
-
-// 删除跟更新很像（需要鉴权 + 验owner）
-// 但是响应不需要响应体，只要一个code
-func (h *VideoHandler) Delete(c *gin.Context) {
-	userID, ok := web.UserIDFrom(c)
-	if !ok {
-		web.WriteError(c, http.StatusUnauthorized, "需要登录后操作")
-		return
-	}
-	videoID, ok := parseID(c)
-	if !ok {
-		web.WriteError(c, http.StatusBadRequest, "视频id无效")
-		return
-	}
-	ctx, cancel := context.WithTimeout(c, videoRequestTimeout)
-	defer cancel()
-	if err := h.svc.Delete(ctx, userID, videoID); err != nil {
-		h.respondError(c, err)
-		return
-	}
-	// 新知识点c.Status
-	// 删除没有body需要返回，204就是成功
-	c.Status(http.StatusNoContent)
 }
 
 // 申请一堆视频分片直传URL

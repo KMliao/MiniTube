@@ -265,34 +265,9 @@ func (s *VideoService) Update(ctx context.Context, userID, videoID int64, title,
 		return nil, fmt.Errorf("更新视频:%w", err)
 	}
 	if err := s.cache.Invalidate(ctx, video.ID); err != nil {
-		slog.Warn("删除视频缓存失败", "video_id", video.ID, "error", err)
+		slog.Warn("更新视频后清除缓存失败", "video_id", video.ID, "error", err)
 	}
 	return video, nil
-}
-
-// Delete 删除允许删除的视频，并清除对应详情缓存。
-// 流程：查询视频 -> 校验所有权和可删除状态 -> 删除记录 -> 清除缓存。
-func (s *VideoService) Delete(ctx context.Context, userID, videoID int64) error {
-	// 1. 查询视频并确认调用用户拥有该视频。
-	video, err := s.repo.FindByID(ctx, videoID)
-	if err != nil {
-		return fmt.Errorf("删除前查找视频:%w", err)
-	}
-	if userID != video.UserID {
-		return domain.ErrNotVideoOwner
-	}
-	// 2. 根据领域状态规则拒绝删除不可删除的视频。
-	if !domain.CanDelete(video.Status) {
-		return domain.ErrInvalidUploadStatus
-	}
-	// 3. 删除视频记录并清除缓存；缓存清理失败不影响删除结果。
-	if err := s.repo.Delete(ctx, videoID); err != nil {
-		return fmt.Errorf("删除视频失败:%w", err)
-	}
-	if err := s.cache.Invalidate(ctx, video.ID); err != nil {
-		slog.Warn("删除视频缓存失败", "video_id", video.ID, "error", err)
-	}
-	return nil
 }
 
 // PlaybackURL 表示临时播放或封面地址及其过期时间。

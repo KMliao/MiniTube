@@ -98,7 +98,7 @@ func (c *RedisVideoCache) Put(ctx context.Context, id int64, video *domain.Video
 // 从redis中删掉指定视频缓存
 func (c *RedisVideoCache) Invalidate(ctx context.Context, id int64) error {
 	if err := c.rdb.Del(ctx, videoCacheKey(id)).Err(); err != nil {
-		return fmt.Errorf("删除视频%d的缓存: %w", id, err)
+		return fmt.Errorf("失效视频%d的详情缓存: %w", id, err)
 	}
 	return nil
 }

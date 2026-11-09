@@ -145,17 +145,3 @@ func updateVideo(ctx context.Context, db *gorm.DB, video *domain.Video) error {
 	}
 	return nil
 }
-
-// 删除一个视频这里也做一个细化，跟上面的乐观锁类似
-// 用RowsAffected来判断到底有没有视频被删掉, 如果影响0行就翻译成视频不存在上抛
-// 这样第二次删的时候客户端会得到404而不是204
-func (r *VideoRepository) Delete(ctx context.Context, id int64) error {
-	res := r.db.WithContext(ctx).Delete(domain.Video{}, id)
-	if res.Error != nil {
-		return fmt.Errorf("删除视频:%w", res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return domain.ErrVideoNotFound
-	}
-	return nil
-}
