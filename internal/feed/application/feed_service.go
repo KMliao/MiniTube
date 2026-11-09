@@ -519,10 +519,12 @@ func (s *FeedService) Recommend(ctx context.Context, userID int64, cursor string
 	return page, nil
 }
 
-// StartHotFeedRefresh 启动热榜后台刷新循环，并由传入的上下文控制其生命周期。
-// 流程：立即刷新一次 -> 按间隔刷新 -> 上下文取消时停止。
-func StartHotFeedRefresh(ctx context.Context, svc *FeedService, interval time.Duration, log *slog.Logger) {
+// StartHotFeedRefresh 启动热榜后台刷新循环，并返回可等待的退出信号。
+// 流程：立即刷新一次 -> 按间隔刷新 -> 上下文取消时停止并关闭完成信号。
+func StartHotFeedRefresh(ctx context.Context, svc *FeedService, interval time.Duration, log *slog.Logger) <-chan struct{} {
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		// 1. 启动时立即刷新，避免服务启动后热榜暂时为空。
 		if err := svc.RefreshHot(ctx); err != nil {
 			log.Warn("hot榜单启动时刷新", "error", err)
@@ -542,4 +544,5 @@ func StartHotFeedRefresh(ctx context.Context, svc *FeedService, interval time.Du
 			}
 		}
 	}()
+	return done
 }

@@ -9,6 +9,7 @@ configs/config.yaml
 .env
 .env.*
 !.env.example
+.tmp/
 
 # IDE
 .idea/
@@ -28,6 +29,4 @@ scripts/
 testassets/
 
 # docker
-.dockerignore
-docker-compose.yml
 build/

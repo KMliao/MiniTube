@@ -1,0 +1,14 @@
+.git/
+.tmp/
+testassets/
+docs/
+scripts/
+build/
+configs/config.yaml
+.env
+.env.*
+!.env.example
+*.exe
+*.test
+*.out
+*.log

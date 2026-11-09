@@ -46,13 +46,16 @@ type JWTConfig struct {
 
 // 对象存储相关config结构体定义
 type StorageConfig struct {
-	Endpoint   string        `mapstructure:"endpoint"`
-	AccessKey  string        `mapstructure:"access_key"`
-	SecretKey  string        `mapstructure:"secret_key"`
-	Bucket     string        `mapstructure:"bucket"`
-	Region     string        `mapstructure:"region"`
-	UseSSL     bool          `mapstructure:"use_ssl"`
-	PresignTTL time.Duration `mapstructure:"presign_ttl"`
+	Endpoint string `mapstructure:"endpoint"`
+	// PublicEndpoint 用于签发给浏览器的预签名 URL；容器间读写仍使用 Endpoint。
+	// 本地 Compose 中通常是 http://localhost:8333，线上应配置为浏览器可访问的 HTTPS 地址。
+	PublicEndpoint string        `mapstructure:"public_endpoint"`
+	AccessKey      string        `mapstructure:"access_key"`
+	SecretKey      string        `mapstructure:"secret_key"`
+	Bucket         string        `mapstructure:"bucket"`
+	Region         string        `mapstructure:"region"`
+	UseSSL         bool          `mapstructure:"use_ssl"`
+	PresignTTL     time.Duration `mapstructure:"presign_ttl"`
 }
 
 // 消息队列相关config结构体定义
@@ -160,9 +163,10 @@ func Load() (*Config, error) {
 	v.SetDefault("database.max_open_conns", "10")
 	// 添加上jwt相关注册，注意，jwt密钥不提供默认值了，如果没有就炸
 	v.SetDefault("jwt.secret", "")
-	v.SetDefault("ttl", "24h")
+	v.SetDefault("jwt.ttl", "24h")
 	// 添加上对象存储相关注册，密钥同样不提供默认值，没有就炸
 	v.SetDefault("storage.endpoint", "http://127.0.0.1:8333")
+	v.SetDefault("storage.public_endpoint", "")
 	v.SetDefault("storage.access_key", "")
 	v.SetDefault("storage.secret_key", "")
 	v.SetDefault("storage.bucket", "minitube")

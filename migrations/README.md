@@ -6,6 +6,7 @@
 - `000002_transcode_outbox.up.sql`：新增转码 outbox 表；已有数据库也需要单独应用。
 - `000003_outbox_single_dispatcher.up.sql`：移除单 API 实例不需要的租约字段。
 - `000004_video_upload_resume_metadata.up.sql`：保存文件大小、SHA-256 和固定分片大小，支持登录后恢复上传。
+- `000005_feed_query_indexes.up.sql`：为推荐流的评论作者兴趣查询增加复合索引，并删除被视频复合索引覆盖的旧单列索引。
 - 对应的 `.down.sql`：按版本回滚。
 
 ## 执行
@@ -23,15 +24,17 @@ Get-Content migrations\000001_init_schema.up.sql -Raw | mysql -h 127.0.0.1 -u mi
 Get-Content migrations\000002_transcode_outbox.up.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
 Get-Content migrations\000003_outbox_single_dispatcher.up.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
 Get-Content migrations\000004_video_upload_resume_metadata.up.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
+Get-Content migrations\000005_feed_query_indexes.up.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
 ```
 
 已有数据库需要按版本顺序补齐尚未应用的 migration。回滚时先回滚较新的版本：
 
 ```powershell
+Get-Content migrations\000005_feed_query_indexes.down.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
 Get-Content migrations\000004_video_upload_resume_metadata.down.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
 Get-Content migrations\000003_outbox_single_dispatcher.down.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
 Get-Content migrations\000002_transcode_outbox.down.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
 Get-Content migrations\000001_init_schema.down.sql -Raw | mysql -h 127.0.0.1 -u minitube -pminitube minitube
 ```
 
-> 注意：`CREATE TABLE IF NOT EXISTS` 只适合空库或已有同名表且结构与当前版本一致的场景。已有库需要新增字段、修改字段或改索引时，不要改这份历史 migration，另写 `000004_xxx.up.sql`。
+> 注意：`CREATE TABLE IF NOT EXISTS` 只适合空库或已有同名表且结构与当前版本一致的场景。已有库需要新增字段、修改字段或改索引时，不要改历史 migration，另写下一个编号的增量 migration。

@@ -71,18 +71,18 @@ type TranscodeJob struct {
 //     AvailableAt 是下次允许投递的时间。在该时间到达前，dispatcher 不会选中这条记录。
 type TranscodeOutboxEvent struct {
 	// ID 是数据库自增主键，用于稳定排序；业务侧应使用 EventID 标识事件。
-	ID int64 `gorm:"column:id;primaryKey;autoIncrement"`
+	ID int64 `gorm:"column:id;primaryKey;autoIncrement;index:idx_transcode_outbox_pending,priority:3"`
 	// EventID 是 outbox 事件的唯一标识，也会随转码任务发送给 Worker。
-	EventID string `gorm:"column:event_id;size:32;not null"`
+	EventID string `gorm:"column:event_id;type:char(32);not null;uniqueIndex:uk_transcode_outbox_event_id"`
 	// VideoID 和 SourceKey 指明本事件要处理的视频及其源对象。
 	VideoID   int64  `gorm:"column:video_id;not null"`
 	SourceKey string `gorm:"column:source_key;size:255;not null"`
 	// Attempts 记录已记入数据库的发布失败次数；新建事件时为 0。
-	Attempts int `gorm:"column:attempts;not null"`
+	Attempts int `gorm:"column:attempts;type:int unsigned;not null;default:0"`
 	// AvailableAt 是首次投递时间或失败后安排的下一次重试时间。
-	AvailableAt time.Time `gorm:"column:available_at;not null"`
+	AvailableAt time.Time `gorm:"column:available_at;not null;index:idx_transcode_outbox_pending,priority:2"`
 	// PublishedAt 为空代表尚未成功投递；非空代表 RabbitMQ 已确认接收。
-	PublishedAt *time.Time `gorm:"column:published_at"`
+	PublishedAt *time.Time `gorm:"column:published_at;index:idx_transcode_outbox_pending,priority:1"`
 	// LastError 保存最近一次发布失败原因；发布成功后清空。
 	LastError string `gorm:"column:last_error;size:1024;not null"`
 	// CreatedAt 记录这条 outbox 事件首次写入数据库的时间。

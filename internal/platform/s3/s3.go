@@ -14,6 +14,20 @@ import (
 // NewClient 按配置组装一个可用的 S3 客户端。
 // 只做配置、不发起网络请求；真正的连通性检查交给 EnsureBucket（main 启动时 fail-fast）。
 func NewClient(cfg config.StorageConfig) *s3.Client {
+	return newClient(cfg, cfg.Endpoint)
+}
+
+// NewPresignClient 使用浏览器可访问的公开端点生成预签名 URL。
+// 当 PublicEndpoint 为空时回退到 Endpoint，兼容本机 API 直连对象存储的运行方式。
+func NewPresignClient(cfg config.StorageConfig) *s3.PresignClient {
+	endpoint := cfg.PublicEndpoint
+	if endpoint == "" {
+		endpoint = cfg.Endpoint
+	}
+	return s3.NewPresignClient(newClient(cfg, endpoint))
+}
+
+func newClient(cfg config.StorageConfig, endpoint string) *s3.Client {
 	region := cfg.Region
 	if region == "" {
 		// S3 SigV4 需要 region；本地兼容端点实际不路由 region，但这仍是 SDK 必填语义。
@@ -27,7 +41,7 @@ func NewClient(cfg config.StorageConfig) *s3.Client {
 			cfg.SecretKey,
 			"",
 		),
-		BaseEndpoint: aws.String(cfg.Endpoint),
+		BaseEndpoint: aws.String(endpoint),
 		// SeaweedFS 等 S3 兼容端点通常是 bucket.endpoint 路径：
 		// http://127.0.0.1:8333/minitube/videos/...，必须显式打开 path-style。
 		UsePathStyle: true,

@@ -1,11 +1,10 @@
-// 整个应用的唯一入口
+// HTTP API 服务入口；转码消费和单实例后台调度分别由独立命令启动。
 package main
 
 import (
 	"MiniTube/internal/platform/config"
 	"MiniTube/internal/platform/database"
 	"MiniTube/internal/platform/logger"
-	"MiniTube/internal/platform/mq"
 	// 改一下名防止撞车redis包
 	feedapp "MiniTube/internal/feed/application"
 	feedhttp "MiniTube/internal/feed/delivery/http"
@@ -34,10 +33,8 @@ import (
 	"time"
 )
 
-const outboxShutdownTimeout = 5 * time.Second
-
 // 主函数部分
-// 负责 读取配置 + 建日志器 +  连接数据库 + 启动HTTP服务 + 等待退出信号 + 优雅退出
+// 负责读取配置、连接 MySQL/Redis/对象存储并启动 HTTP 服务；后台调度由 scheduler 独立运行。
 
 func main() {
 
@@ -52,7 +49,7 @@ func main() {
 	log := logger.New(cfg.App.Env)
 	slog.SetDefault(log)
 
-	// 第三步：连接数据库和对象存储和rabbitMQ和redis，db在这里的用处是进一步获取数据库对象
+	// 第三步：连接 API 请求需要的共享依赖；RabbitMQ 只由 scheduler 和转码 worker 使用。
 	// 优雅退出时需要关闭连接池，连接池相关的还是跟数据库对象有关
 	db, err := database.NewMySQL(cfg.Database)
 	if err != nil {
@@ -77,23 +74,8 @@ func main() {
 		os.Exit(1)
 	}
 	defer cancelStorage()
-	// 连接rabbitMQ
-	mqConn, err := mq.NewRabbitMQ(cfg.MQ)
-	if err != nil {
-		log.Error("连接rabbitMQ失败", "error", err)
-		os.Exit(1)
-	}
-	// 退出时关连接
-	defer mqConn.Close()
-	// 设置转码任务发布者，启动时幂等声明队列/交换机并开启 confirm 模式
-	// 消费者不在这边声明，api服务这边只需要生产者，不管消费
-	// 消费者单独一个进程声明，也就是说现在app分成了两个服务，一个api服务，一个转码worker服务，都要go run
-	jobPublisher, err := videoinfra.NewRabbitMQMediaPublisher(mqConn)
-	if err != nil {
-		log.Error("设置转码任务发布者失败", "error", err)
-		os.Exit(1)
-	}
-	// 连接redis
+	// API 只将转码事件写入数据库 outbox；独立 scheduler 负责投递到 RabbitMQ。
+	// 连接 Redis
 	rdb := redisplatform.NewClient(cfg.Redis)
 	defer rdb.Close()
 	// 显式Ping一下，有问题就炸掉
@@ -118,7 +100,7 @@ func main() {
 	followingRepo := feedinfra.NewFollowingFeedRepository(db)
 	hotFeedRepository := feedinfra.NewHotFeedRepository(db, rdb)
 	recommendFeedRepository := feedinfra.NewRecommendFeedRepository(db, rdb)
-	storageRepo := videoinfra.NewS3ObjectStorage(s3Client, cfg.Storage.Bucket)
+	storageRepo := videoinfra.NewS3ObjectStorage(s3Client, s3.NewPresignClient(cfg.Storage), cfg.Storage.Bucket)
 	videoCache := videoinfra.NewRedisVideoCache(rdb, cfg.Cache.VideoTTL, cfg.Cache.NotFoundTTL)
 	videoViewCounter := videoinfra.NewRedisViewCounter(rdb)
 	userSvc := userapp.NewUserService(userRepo, tokenManager)
@@ -127,13 +109,6 @@ func main() {
 	gate := serviceGate{videos: videoRepo, users: userRepo}
 	interactionSvc := interactionapp.NewInteractionService(interactionRepo, gate)
 	feedSvc := feedapp.NewFeedService(followingRepo, hotFeedRepository, recommendFeedRepository, feedVideoStatsRepository)
-	// 启动热榜定时刷新和转码任务outbox
-	backgroundCtx, cancelBackground := context.WithCancel(context.Background())
-	defer cancelBackground()
-	feedapp.StartHotFeedRefresh(backgroundCtx, feedSvc, cfg.Feed.RefreshInterval, log)
-	// Outbox是转码任务的可靠投递来源；启动时先补发积压事件，再按周期继续扫描。
-	outboxDispatcher := videoapp.NewTranscodeOutboxDispatcher(videoRepo, jobPublisher)
-	outboxDone := outboxDispatcher.Run(backgroundCtx)
 	userHandler := userhttp.NewUserHandler(userSvc)
 	videoHandler := videohttp.NewVideoHandler(videoSvc)
 	interactionHandler := interactionhttp.NewInteractionHandler(interactionSvc)
@@ -189,16 +164,6 @@ func main() {
 		// 说明10s后还有请求没处理完，丢掉它们
 		log.Error("优雅退出失败", "error", err)
 	}
-	// 先取消共享后台上下文，让 outbox 和热榜刷新循环停止；等待 outbox 退出后再关闭它使用的连接。
-	cancelBackground()
-	// context 取消通常会让数据库和 RabbitMQ 操作及时返回；额外设等待上限，避免底层调用失去响应时卡住关机。
-	select {
-	case <-outboxDone:
-		// dispatcher 已停止，可以安全地执行下面注册的数据库和 RabbitMQ 清理。
-	case <-time.After(outboxShutdownTimeout):
-		log.Warn("等待转码outbox dispatcher退出超时，继续关闭API", "timeout", outboxShutdownTimeout)
-	}
-
 	log.Info("api服务关闭")
 
 	// 执行到这里main函数就返回了，触发所有的defer（关闭上下文，释放连接池等）

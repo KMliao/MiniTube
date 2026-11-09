@@ -21,19 +21,19 @@ import (
 // 换成什么本地存储都可以，只要支持s3
 
 type S3ObjectStorage struct {
-	// 持有三个东西
-	// client执行真正的S3调用
-	// presign 复用 client 的凭证/region 配置，专门生成限时签名 URL
-	// bucket 是当前配置环境使用的对象桶，生产环境通常一个服务/环境一个桶或前缀
+	// client 使用容器内部地址执行对象读写与分片合并。
+	// presign 使用浏览器可访问的公开地址生成预签名 URL；签名主机名必须与浏览器请求一致。
+	// bucket 是当前部署环境使用的对象桶。
 	client  *s3.Client
 	presign *s3.PresignClient
 	bucket  string
 }
 
-func NewS3ObjectStorage(client *s3.Client, bucket string) *S3ObjectStorage {
+// NewS3ObjectStorage 将内部 S3 客户端和公开端点预签名器组合成视频存储能力。
+func NewS3ObjectStorage(client *s3.Client, presignClient *s3.PresignClient, bucket string) *S3ObjectStorage {
 	return &S3ObjectStorage{
 		client:  client,
-		presign: s3.NewPresignClient(client),
+		presign: presignClient,
 		bucket:  bucket,
 	}
 }

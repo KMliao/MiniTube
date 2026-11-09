@@ -1,0 +1,245 @@
+name: minitube
+
+x-database-environment: &database-environment
+  APP_ENV: ${APP_ENV:-prod}
+  DATABASE_HOST: mysql
+  DATABASE_PORT: "3306"
+  DATABASE_USER: ${MYSQL_USER:?请先复制 .env.example 为 .env 并设置 MYSQL_USER}
+  DATABASE_PASSWORD: ${MYSQL_PASSWORD:?请先在 .env 中设置 MYSQL_PASSWORD}
+  DATABASE_NAME: ${MYSQL_DATABASE:-minitube}
+  DATABASE_CHARSET: utf8mb4
+
+x-api-environment: &api-environment
+  <<: *database-environment
+  APP_TRUSTED_PROXIES: ${APP_TRUSTED_PROXIES:-172.30.0.2/32}
+  DATABASE_MAX_OPEN_CONNS: ${API_MAX_OPEN_CONNS:-20}
+  DATABASE_MAX_IDLE_CONNS: ${API_MAX_IDLE_CONNS:-5}
+  JWT_SECRET: ${JWT_SECRET:?请先在 .env 中设置 JWT_SECRET}
+  JWT_TTL: 24h
+  STORAGE_ENDPOINT: ${STORAGE_ENDPOINT:-http://storage:8333}
+  STORAGE_PUBLIC_ENDPOINT: ${STORAGE_PUBLIC_ENDPOINT:-http://localhost:8333}
+  STORAGE_ACCESS_KEY: ${S3_ACCESS_KEY:?请先在 .env 中设置 S3_ACCESS_KEY}
+  STORAGE_SECRET_KEY: ${S3_SECRET_KEY:?请先在 .env 中设置 S3_SECRET_KEY}
+  STORAGE_BUCKET: ${S3_BUCKET:-minitube}
+  STORAGE_REGION: us-east-1
+  STORAGE_USE_SSL: "false"
+  STORAGE_PRESIGN_TTL: 15m
+  REDIS_ADDR: redis:6379
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?请先在 .env 中设置 REDIS_PASSWORD}
+  REDIS_DB: "0"
+  CACHE_VIDEO_TTL: 10m
+  CACHE_NOT_FOUND_TTL: 30s
+
+x-scheduler-environment: &scheduler-environment
+  <<: *database-environment
+  DATABASE_MAX_OPEN_CONNS: ${SCHEDULER_MAX_OPEN_CONNS:-5}
+  DATABASE_MAX_IDLE_CONNS: ${SCHEDULER_MAX_IDLE_CONNS:-2}
+  MQ_HOST: rabbitmq
+  MQ_PORT: "5672"
+  MQ_USER: ${RABBITMQ_USER:?请先在 .env 中设置 RABBITMQ_USER}
+  MQ_PASSWORD: ${RABBITMQ_PASSWORD:?请先在 .env 中设置 RABBITMQ_PASSWORD}
+  REDIS_ADDR: redis:6379
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?请先在 .env 中设置 REDIS_PASSWORD}
+  REDIS_DB: "0"
+  FEED_REFRESH_INTERVAL: 1m
+
+x-worker-environment: &worker-environment
+  <<: *database-environment
+  DATABASE_MAX_OPEN_CONNS: ${WORKER_MAX_OPEN_CONNS:-10}
+  DATABASE_MAX_IDLE_CONNS: ${WORKER_MAX_IDLE_CONNS:-3}
+  STORAGE_ENDPOINT: ${STORAGE_ENDPOINT:-http://storage:8333}
+  STORAGE_ACCESS_KEY: ${S3_ACCESS_KEY:?请先在 .env 中设置 S3_ACCESS_KEY}
+  STORAGE_SECRET_KEY: ${S3_SECRET_KEY:?请先在 .env 中设置 S3_SECRET_KEY}
+  STORAGE_BUCKET: ${S3_BUCKET:-minitube}
+  STORAGE_REGION: us-east-1
+  STORAGE_USE_SSL: "false"
+  MQ_HOST: rabbitmq
+  MQ_PORT: "5672"
+  MQ_USER: ${RABBITMQ_USER:?请先在 .env 中设置 RABBITMQ_USER}
+  MQ_PASSWORD: ${RABBITMQ_PASSWORD:?请先在 .env 中设置 RABBITMQ_PASSWORD}
+  WORKER_FFMPEG_PATH: ffmpeg
+  WORKER_MAX_RETRY: "3"
+  WORKER_JOB_TIMEOUT: 5m
+
+services:
+  # MySQL 只在 Docker 网络中开放；宿主机端口不直接暴露。
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-minitube}
+      MYSQL_USER: ${MYSQL_USER:?请先在 .env 中设置 MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请先在 .env 中设置 MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请先在 .env 中设置 MYSQL_ROOT_PASSWORD}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      # MySQL 只会在数据卷首次初始化时按文件名顺序执行这些 up migration。
+      - ../migrations/000001_init_schema.up.sql:/docker-entrypoint-initdb.d/001_init_schema.sql:ro
+      - ../migrations/000002_transcode_outbox.up.sql:/docker-entrypoint-initdb.d/002_transcode_outbox.sql:ro
+      - ../migrations/000003_outbox_single_dispatcher.up.sql:/docker-entrypoint-initdb.d/003_outbox_single_dispatcher.sql:ro
+      - ../migrations/000004_video_upload_resume_metadata.up.sql:/docker-entrypoint-initdb.d/004_video_upload_resume_metadata.sql:ro
+      - ../migrations/000005_feed_query_indexes.up.sql:/docker-entrypoint-initdb.d/005_feed_query_indexes.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      minitube:
+        aliases: [mysql]
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?请先在 .env 中设置 REDIS_PASSWORD}"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:?请先在 .env 中设置 REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks:
+      minitube:
+        aliases: [redis]
+
+  rabbitmq:
+    image: rabbitmq:4.1-management
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?请先在 .env 中设置 RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?请先在 .env 中设置 RABBITMQ_PASSWORD}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      minitube:
+        aliases: [rabbitmq]
+
+  # 固定到本机曾验证分片上传的 4.48，避免 latest 更新后改变 S3 行为。
+  # 预签名 URL 指向宿主机可访问的公开地址；服务端读写则走 Docker 内部地址。
+  storage:
+    image: chrislusf/seaweedfs:4.48
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?请先在 .env 中设置 S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?请先在 .env 中设置 S3_SECRET_KEY}
+      S3_BUCKET: ${S3_BUCKET:-minitube}
+    ports:
+      - "${S3_PORT:-8333}:8333"
+    volumes:
+      - seaweedfs_data:/data
+    restart: unless-stopped
+    networks:
+      minitube:
+        aliases: [storage]
+
+  # API 镜像不包含 FFmpeg；可以通过 docker compose --scale worker=N 独立扩容转码能力。
+  worker:
+    image: minitube-worker:local
+    build:
+      # Compose 文件位于 deploy/，构建上下文仍需覆盖仓库根目录才能读取 Go 源码。
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: worker
+      args:
+        GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+    environment: *worker-environment
+    depends_on:
+      mysql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      storage:
+        condition: service_started
+    stop_grace_period: 6m
+    restart: unless-stopped
+    networks:
+      minitube:
+        aliases: [worker]
+
+  # outbox 投递与热榜刷新集中在 scheduler；保持一个副本，避免重复扫描和重复重建。
+  scheduler:
+    image: minitube-scheduler:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: scheduler
+      args:
+        GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+    environment: *scheduler-environment
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    stop_grace_period: 15s
+    restart: unless-stopped
+    networks: [minitube]
+
+  # API 不映射宿主机端口，所有 HTTP 请求统一经过 NGINX。
+  api:
+    image: minitube-api:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: api
+      args:
+        GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+    environment:
+      <<: *api-environment
+      APP_PORT: "8081"
+    expose:
+      - "8081"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      storage:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 15s
+    stop_grace_period: 15s
+    restart: unless-stopped
+    networks:
+      minitube:
+        aliases: [api]
+
+  # NGINX 是唯一公开 HTTP 入口；使用远离 Docker 默认动态分配起点的 .254 地址。
+  nginx:
+    image: nginx:1.28-alpine
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      minitube:
+        ipv4_address: 172.30.0.254
+
+volumes:
+  mysql_data:
+  redis_data:
+  rabbitmq_data:
+  seaweedfs_data:
+
+networks:
+  minitube:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

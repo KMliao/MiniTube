@@ -23,9 +23,10 @@ var (
 
 // 评论实体
 type Comment struct {
-	ID        int64  `gorm:"primaryKey;autoIncrement"`
-	VideoID   int64  `gorm:"not null;index:idx_comments_video_cursor,priority:1"`
-	UserID    int64  `gorm:"not null"`
+	ID      int64 `gorm:"primaryKey;autoIncrement;index:idx_comments_video_cursor,priority:2"`
+	VideoID int64 `gorm:"not null;index:idx_comments_video_cursor,priority:1;index:idx_comments_user_video,priority:2"`
+	// user_id 与 video_id 的复合索引支持推荐流查询用户评论过哪些作者的视频。
+	UserID    int64  `gorm:"not null;index:idx_comments_user_video,priority:1"`
 	Content   string `gorm:"size:255;not null"`
 	CreatedAt time.Time
 }

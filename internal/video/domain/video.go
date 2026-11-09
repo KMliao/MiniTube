@@ -9,13 +9,13 @@ import (
 // 对应视频表结构的结构体
 type Video struct {
 	// 但凡涉及到id的都用最大的int64
-	ID int64 `gorm:"primaryKey;autoIncrement"`
-	// 外键，owner校验依赖它，gorm显式定义行级索引
-	UserID      int64  `gorm:"not null;index:idx_videos_user_id"`
+	ID int64 `gorm:"primaryKey;autoIncrement;index:idx_videos_status_id,priority:2;index:idx_videos_user_status_id,priority:3"`
+	// user_id 是作者 ID；当前由应用层校验用户存在，复合索引支持作者视频和任务列表查询。
+	UserID      int64  `gorm:"not null;index:idx_videos_user_status_id,priority:1"`
 	Title       string `gorm:"not null;size:128"`
 	Description string `gorm:"not null;size:1024;default:''"`
 	// 视频处理状态由服务端维护：新任务从 uploading 开始，对外公开时必须为 ready。
-	Status string `gorm:"not null;size:16"`
+	Status string `gorm:"not null;size:16;index:idx_videos_status_id,priority:1;index:idx_videos_user_status_id,priority:2"`
 	// 乐观锁计数器，跟id类似，默认值1，但是不要自动递增！！应该是修改后手动递增
 	Version int64 `gorm:"not null;default:1"`
 	// 去除M02中定义的PlayURL和CoverURL（不允许用户上传一个外部视频的引用）
@@ -27,9 +27,9 @@ type Video struct {
 	FileSHA256     string `gorm:"column:file_sha256;size:64;not null;default:''"`
 	UploadPartSize int64  `gorm:"column:upload_part_size;not null;default:0"`
 	// M05新增两个字段：转码后视频的对象存储Key以及封面的对象存储Key
-	RenditionObjectKey string `gorm:"column:rendition_object_key"`
-	CoverObjectKey     string `gorm:"column:cover_object_key"`
-	CreatedAt          time.Time
+	RenditionObjectKey string    `gorm:"column:rendition_object_key"`
+	CoverObjectKey     string    `gorm:"column:cover_object_key"`
+	CreatedAt          time.Time `gorm:"index:idx_videos_created_at"`
 	UpdatedAt          time.Time
 }
 

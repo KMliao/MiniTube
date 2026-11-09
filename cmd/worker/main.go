@@ -15,9 +15,8 @@ import (
 	"syscall"
 )
 
-// 这是转码任务的主程序，跟api服务解耦，可以独立伸缩扩容，两个服务互不依赖
-// 要做的就是加载配置->连接数据库/对象存储/rabbitMQ->初始化各种服务->初始化消费者->让消费者跑起来
-// 当然还有优雅退出
+// 转码 worker 是独立进程：scheduler 把 outbox 事件投到 RabbitMQ，worker 消费队列并执行转码。
+// 它可以与 API 和 scheduler 分开部署、独立扩容，并在退出时等待正在处理的任务。
 func main() {
 	// 加载config跟api服务是一样的操作
 	cfg, err := config.Load()
@@ -44,7 +43,7 @@ func main() {
 	defer sqlDB.Close()
 	// 对象存储
 	s3Client := s3.NewClient(cfg.Storage)
-	store := videoinfra.NewS3ObjectStorage(s3Client, cfg.Storage.Bucket)
+	store := videoinfra.NewS3ObjectStorage(s3Client, s3.NewPresignClient(cfg.Storage), cfg.Storage.Bucket)
 	// RabbitMQ
 	conn, err := mq.NewRabbitMQ(cfg.MQ)
 	if err != nil {
