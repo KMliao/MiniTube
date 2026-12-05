@@ -64,6 +64,7 @@ function select(item: NavItem): void {
   display: flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
   padding: 5px;
   border-radius: 999px;
   background: rgba(14, 14, 20, 0.55);
@@ -76,6 +77,7 @@ function select(item: NavItem): void {
 .home-tabs__item {
   position: relative;
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 6px;
   height: 38px;
@@ -87,6 +89,7 @@ function select(item: NavItem): void {
   font: inherit;
   font-size: 14px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     color 180ms ease,
@@ -134,8 +137,8 @@ function select(item: NavItem): void {
   }
   .home-tabs__item {
     height: 34px;
-    padding: 0 11px;
-    font-size: 13px;
+    padding: 0 8px;
+    font-size: 12px;
   }
   .home-tabs__item svg {
     display: none;
