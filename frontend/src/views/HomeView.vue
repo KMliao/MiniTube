@@ -49,11 +49,6 @@ const tabLabel = computed(() => {
   return '推荐'
 })
 
-const hotBoards = [
-  { key: 'realtime' as const, label: '实时' },
-  { key: 'daily' as const, label: '日榜' },
-  { key: 'weekly' as const, label: '周榜' },
-]
 
 function dedupe(entryList: FeedEntry[]): FeedEntry[] {
   const seen = new Set<number>()
@@ -223,19 +218,6 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="home-view" :class="{ 'home-view--comments-open': commentsOpen }">
-    <div v-if="ui.homeTab === 'hot' && !commentsOpen" class="hot-board-switch" aria-label="热榜周期">
-      <button
-        v-for="board in hotBoards"
-        :key="board.key"
-        type="button"
-        class="hot-board-switch__item"
-        :class="{ 'is-active': ui.hotBoard === board.key }"
-        @click="ui.setHotBoard(board.key)"
-      >
-        {{ board.label }}
-      </button>
-    </div>
-
     <div ref="scroller" class="feed-scroller" @scroll.passive="onScroll">
       <template v-if="canLoad">
         <div v-if="initialLoading" class="feed-loading">
@@ -329,52 +311,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-.hot-board-switch {
-  position: absolute;
-  top: 82px;
-  left: 50%;
-  z-index: 20;
-  display: inline-flex;
-  gap: 3px;
-  padding: 4px;
-  border-radius: 999px;
-  background: rgba(10, 10, 16, 0.58);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.32);
-  backdrop-filter: blur(16px);
-  transform: translateX(-50%);
-}
 
-.hot-board-switch__item {
-  height: 30px;
-  padding: 0 13px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.58);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 650;
-  cursor: pointer;
-  transition:
-    color 160ms ease,
-    background 160ms ease;
-}
-
-.hot-board-switch__item:hover {
-  color: #fff;
-}
-
-.hot-board-switch__item.is-active {
-  color: #061014;
-  background: linear-gradient(135deg, #8ffffb, #25f4ee);
-}
-
-@media (max-width: 720px) {
-  .hot-board-switch {
-    top: 74px;
-  }
-}
 
 .feed-scroller {
   width: 100vw;

@@ -1,22 +1,44 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
-import { Flame, Sparkles, Users } from '@lucide/vue'
+import { CalendarDays, CalendarRange, Flame, Sparkles, Users } from '@lucide/vue'
 import { useUiStore, type HomeTab } from '@/stores/ui'
+import type { HotBoard } from '@/api/types'
 
 const ui = useUiStore()
 const route = useRoute()
 
-const tabs: Array<{ key: HomeTab; label: string; icon: typeof Flame }> = [
-  { key: 'recommend', label: '推荐', icon: Sparkles },
-  { key: 'hot', label: '热榜', icon: Flame },
-  { key: 'following', label: '关注', icon: Users },
+interface NavItem {
+  key: string
+  label: string
+  icon: typeof Flame
+  tab?: HomeTab
+  board?: HotBoard
+}
+
+const tabs: NavItem[] = [
+  { key: 'recommend', label: '推荐', icon: Sparkles, tab: 'recommend' },
+  { key: 'hot-realtime', label: '实时', icon: Flame, board: 'realtime' },
+  { key: 'hot-daily', label: '日榜', icon: CalendarDays, board: 'daily' },
+  { key: 'hot-weekly', label: '周榜', icon: CalendarRange, board: 'weekly' },
+  { key: 'following', label: '关注', icon: Users, tab: 'following' },
 ]
 
 const isHome = computed(() => route.name === 'home')
 
-function select(tab: HomeTab): void {
-  ui.setHomeTab(tab)
+function isActive(item: NavItem): boolean {
+  if (!isHome.value) return false
+  if (item.board) return ui.homeTab === 'hot' && ui.hotBoard === item.board
+  return ui.homeTab === item.tab
+}
+
+function select(item: NavItem): void {
+  if (item.board) {
+    ui.setHomeTab('hot')
+    ui.setHotBoard(item.board)
+    return
+  }
+  if (item.tab) ui.setHomeTab(item.tab)
 }
 </script>
 
@@ -27,8 +49,8 @@ function select(tab: HomeTab): void {
       :key="tab.key"
       type="button"
       class="home-tabs__item"
-      :class="{ 'is-active': isHome && ui.homeTab === tab.key }"
-      @click="select(tab.key)"
+      :class="{ 'is-active': isActive(tab) }"
+      @click="select(tab)"
     >
       <component :is="tab.icon" :size="16" :stroke-width="2.2" />
       <span>{{ tab.label }}</span>
