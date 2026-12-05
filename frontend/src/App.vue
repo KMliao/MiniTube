@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppHeader from '@/components/AppHeader.vue'
-import SideNav from '@/components/SideNav.vue'
 import CommentsDrawer from '@/components/CommentsDrawer.vue'
 import LoginPromptModal from '@/components/LoginPromptModal.vue'
 import ToastHost from '@/components/ToastHost.vue'
@@ -47,7 +46,6 @@ onBeforeUnmount(() => {
 <template>
   <div class="app-shell" :class="{ 'app-shell--plain': plain }">
     <AppHeader v-if="!plain" />
-    <SideNav v-if="!plain" />
 
     <main class="app-main">
       <RouterView v-slot="{ Component }">
