@@ -38,13 +38,8 @@ const loading = ref(true)
 const error = ref('')
 const videoError = ref(false)
 const commentsOpen = ref(true)
-const stageEl = ref<HTMLElement | null>(null)
-const nativeFullscreen = ref(false)
 const theater = ref(false)
-let fullscreenFallbackTimer: number | null = null
 let bodyOverflowBeforeTheater = ''
-
-const isFullscreen = computed(() => nativeFullscreen.value || theater.value)
 
 const id = computed(() => Number(route.params.id))
 const author = computed(() => {
@@ -150,13 +145,6 @@ async function share(): Promise<void> {
   }
 }
 
-function clearFullscreenFallback(): void {
-  if (fullscreenFallbackTimer !== null) {
-    window.clearTimeout(fullscreenFallbackTimer)
-    fullscreenFallbackTimer = null
-  }
-}
-
 function enterTheater(): void {
   if (!theater.value) {
     bodyOverflowBeforeTheater = document.body.style.overflow
@@ -172,52 +160,9 @@ function leaveTheater(): void {
   bodyOverflowBeforeTheater = ''
 }
 
-function syncFullscreenState(): void {
-  nativeFullscreen.value = Boolean(document.fullscreenElement)
-  if (nativeFullscreen.value) {
-    clearFullscreenFallback()
-    leaveTheater()
-  }
-}
-
-function onFullscreenError(): void {
-  clearFullscreenFallback()
-  enterTheater()
-}
-
-async function toggleFullscreen(): Promise<void> {
-  if (theater.value) {
-    leaveTheater()
-    return
-  }
-
-  if (document.fullscreenElement) {
-    try {
-      await document.exitFullscreen()
-    } catch {
-      nativeFullscreen.value = false
-    }
-    return
-  }
-
-  const stage = stageEl.value
-  if (!stage) return
-
-  // 某些嵌入式浏览器会让 requestFullscreen 一直挂起，超时后改用页面内全屏。
-  clearFullscreenFallback()
-  fullscreenFallbackTimer = window.setTimeout(() => {
-    fullscreenFallbackTimer = null
-    if (!document.fullscreenElement) enterTheater()
-  }, 700)
-
-  try {
-    await stage.requestFullscreen()
-    clearFullscreenFallback()
-    nativeFullscreen.value = true
-  } catch {
-    clearFullscreenFallback()
-    enterTheater()
-  }
+function toggleFullscreen(): void {
+  if (theater.value) leaveTheater()
+  else enterTheater()
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -232,21 +177,16 @@ function onKeydown(event: KeyboardEvent): void {
 
   if ((event.key === 'f' || event.key === 'F') && !event.metaKey && !event.ctrlKey && !event.altKey) {
     event.preventDefault()
-    void toggleFullscreen()
+    toggleFullscreen()
   }
 }
 
 watch(id, () => void load())
 onMounted(() => {
   void load()
-  document.addEventListener('fullscreenchange', syncFullscreenState)
-  document.addEventListener('fullscreenerror', onFullscreenError)
   window.addEventListener('keydown', onKeydown)
 })
 onBeforeUnmount(() => {
-  clearFullscreenFallback()
-  document.removeEventListener('fullscreenchange', syncFullscreenState)
-  document.removeEventListener('fullscreenerror', onFullscreenError)
   window.removeEventListener('keydown', onKeydown)
   leaveTheater()
 })
@@ -272,7 +212,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-else class="detail-layout">
-      <section ref="stageEl" class="detail-stage" :class="{ 'is-theater': theater }">
+      <section class="detail-stage" :class="{ 'is-theater': theater }">
         <div class="detail-stage__ambient" :style="{ backgroundImage: `url(${coverUrl(video.id)})` }" />
 
         <video
@@ -300,21 +240,18 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="stage-top">
-          <span class="stage-status" :class="{ 'is-ready': video.status === 'ready' }">
-            {{ statusLabel(video.status) }}
-          </span>
           <button
             v-if="playable && !videoError"
             type="button"
             class="stage-fs"
-            :class="{ 'is-active': isFullscreen }"
-            :aria-label="isFullscreen ? '退出全屏' : '全屏播放'"
-            :title="isFullscreen ? '退出全屏 (Esc)' : '全屏播放 (F)'"
+            :class="{ 'is-active': theater }"
+            :aria-label="theater ? '退出全屏' : '全屏播放'"
+            :title="theater ? '退出全屏 (Esc)' : '全屏播放 (F)'"
             @click="toggleFullscreen"
           >
-            <Minimize2 v-if="isFullscreen" :size="17" />
+            <Minimize2 v-if="theater" :size="17" />
             <Maximize2 v-else :size="17" />
-            <span>{{ isFullscreen ? '退出全屏' : '全屏' }}</span>
+            <span>{{ theater ? '退出全屏' : '全屏' }}</span>
           </button>
         </div>
       </section>
@@ -525,38 +462,20 @@ onBeforeUnmount(() => {
 
 .stage-top {
   position: absolute;
-  top: 34px;
+  top: 14px;
   left: 16px;
   right: 16px;
   z-index: 3;
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
+  justify-content: flex-end;
   pointer-events: none;
 }
 
-/* 全屏时没有页面级返回按钮，顶部工具条可以贴近边缘。 */
-.detail-stage:fullscreen .stage-top,
 .detail-stage.is-theater .stage-top {
   top: 16px;
   left: 20px;
   right: 20px;
-}
-
-.stage-status {
-  padding: 5px 10px;
-  border-radius: 999px;
-  background: rgba(10, 10, 14, 0.6);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: rgba(255, 255, 255, 0.56);
-  font-size: 10px;
-  backdrop-filter: blur(8px);
-}
-
-.stage-status.is-ready {
-  border-color: rgba(37, 244, 238, 0.24);
-  color: #b8fffd;
 }
 
 .stage-fs {
@@ -593,20 +512,7 @@ onBeforeUnmount(() => {
   color: #b8fffd;
 }
 
-/* 原生全屏：让舞台占满屏幕，保留自定义退出按钮。 */
-.detail-stage:fullscreen {
-  width: 100vw;
-  height: 100vh;
-  border: 0;
-  border-radius: 0;
-  background: #000;
-}
-
-.detail-stage:fullscreen::backdrop {
-  background: #000;
-}
-
-/* 浏览器不支持或挂起 Fullscreen API 时的页面内全屏回退。 */
+/* 页面内全屏：固定舞台覆盖整个视口，不依赖浏览器 Fullscreen API。 */
 .detail-stage.is-theater {
   position: fixed;
   inset: 0;
