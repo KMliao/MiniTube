@@ -1,6 +1,6 @@
 package domain
 
-// Feed 包含关注流、热榜和个性化推荐三种视频流。
+// Feed 包含关注流、收藏流、热榜和个性化推荐四种视频流。
 
 import (
 	"context"
@@ -15,7 +15,7 @@ var ErrInvalidCursor = errors.New("invalid feed cursor")
 // PublishedVideoStatuses 限定可进入 Feed 的视频状态；ready 表示转码和封面产物均可用。
 var PublishedVideoStatuses = []string{"ready"}
 
-// FeedVideo 是三种 Feed 流共用的视频展示信息。
+// FeedVideo 是 Feed 流共用的视频展示信息。
 type FeedVideo struct {
 	ID          int64     `gorm:"column:id"`
 	UserID      int64     `gorm:"column:user_id"`
@@ -24,57 +24,72 @@ type FeedVideo struct {
 	Status      string    `gorm:"column:status"`
 	CreatedAt   time.Time `gorm:"column:created_at"`
 	UpdatedAt   time.Time `gorm:"column:updated_at"`
+	// FavoriteID 只用于收藏列表的游标，不是对外字段。
+	FavoriteID int64 `gorm:"column:favorite_id"`
 	// 以下字段由 application 根据共享统计能力或榜单快照补齐，不映射数据库列。
-	LikedByMe    bool  `gorm:"-"`
-	LikeCount    int64 `gorm:"-"`
-	CommentCount int64 `gorm:"-"`
-	ViewCount    int64 `gorm:"-"`
+	LikedByMe     bool  `gorm:"-"`
+	FavoritedByMe bool  `gorm:"-"`
+	LikeCount     int64 `gorm:"-"`
+	FavoriteCount int64 `gorm:"-"`
+	CommentCount  int64 `gorm:"-"`
+	ViewCount     int64 `gorm:"-"`
 }
 
-// FeedVideoEngagement 保存单个视频的点赞数和评论数，供三种 Feed 流共用。
+// FeedVideoEngagement 保存单个视频的当前互动总数，供 Feed 展示共用。
 type FeedVideoEngagement struct {
-	LikeCount    int64
-	CommentCount int64
+	LikeCount     int64
+	FavoriteCount int64
+	CommentCount  int64
 }
 
-// FeedVideoStatsStore 为三种 Feed 流统一批量读取 MySQL 互动统计、点赞关系和 Redis 浏览量。
+// FeedVideoStatsStore 统一批量读取当前统计、浏览量和当前用户的点赞/收藏状态。
+// 实现方只读读模型表；关系表仍用于用户维度状态和统计对账。
 type FeedVideoStatsStore interface {
 	EngagementCounts(ctx context.Context, videoIDs []int64) (map[int64]FeedVideoEngagement, error)
-	LikedVideoIDs(ctx context.Context, userID int64, videoIDs []int64) (map[int64]struct{}, error)
 	ViewCounts(ctx context.Context, videoIDs []int64) (map[int64]int64, error)
+	LikedVideoIDs(ctx context.Context, userID int64, videoIDs []int64) (map[int64]struct{}, error)
+	FavoritedVideoIDs(ctx context.Context, userID int64, videoIDs []int64) (map[int64]struct{}, error)
 }
 
-// FollowingFeedRepository 按游标分页读取当前用户关注对象发布的视频。
+// FollowingFeedRepository 按视频 ID 游标读取当前用户关注对象发布的视频。
 type FollowingFeedRepository interface {
 	ListFollowing(ctx context.Context, followerID int64, cursor int64, limit int) ([]FeedVideo, error)
 }
 
-// HotScore 根据浏览、点赞、评论和内容年龄计算热榜分数。
-// points = 1*浏览 + 2*点赞 + 5*评论；score = points / (内容小时龄 + 2)^1.5。
-func HotScore(views, likes, comments int64, publishedAt, now time.Time) float64 {
-	points := float64(views) + 2*float64(likes) + 5*float64(comments)
-
-	ageHours := now.Sub(publishedAt).Hours()
-	if ageHours < 0 {
-		ageHours = 0
-	}
-
-	return points / math.Pow(ageHours+2, 1.5)
+// FavoriteFeedRepository 按收藏关系 ID 游标读取当前用户收藏的 ready 视频。
+// 游标使用 video_favorites.id，而不是 video.id，因为收藏时间与视频发布时间无关。
+type FavoriteFeedRepository interface {
+	ListFavorites(ctx context.Context, userID int64, cursor int64, limit int) ([]FeedVideo, error)
 }
 
-// HotCandidate 是热榜按时间窗口筛选出的基础候选信息；互动计数由共享统计仓储批量补齐。
+// HotBoard 是热榜的三种产品形态。
+// realtime 是滚动窗口；daily/weekly 是固定自然周期。
+type HotBoard string
+
+const (
+	HotBoardRealtime HotBoard = "realtime"
+	HotBoardDaily    HotBoard = "daily"
+	HotBoardWeekly   HotBoard = "weekly"
+)
+
+// HotCandidate 是按时间窗口选出的候选视频及窗口内互动总量。
 type HotCandidate struct {
-	VideoID     int64
-	PublishedAt time.Time
+	VideoID       int64
+	PublishedAt   time.Time
+	LikeCount     int64
+	FavoriteCount int64
+	CommentCount  int64
+	ViewCount     int64
 }
 
-// HotRankingEntry 保存热榜分数及算分时读取的互动快照，供热榜展示保持计数口径一致。
+// HotRankingEntry 保存热榜分数及算分时读取的互动快照，供展示保持计数口径一致。
 type HotRankingEntry struct {
-	VideoID      int64
-	Score        float64
-	LikeCount    int64
-	CommentCount int64
-	ViewCount    int64
+	VideoID       int64
+	Score         float64
+	LikeCount     int64
+	FavoriteCount int64
+	CommentCount  int64
+	ViewCount     int64
 }
 
 // HotItem 是回填视频资料后的热榜展示项。
@@ -85,84 +100,107 @@ type HotItem struct {
 
 // HotFeedRepository 聚合热榜候选查询、排名快照读写和视频回填能力。
 type HotFeedRepository interface {
-	RecentPublished(ctx context.Context, since time.Time, limit int) ([]HotCandidate, error)
-	Rebuild(ctx context.Context, entries []HotRankingEntry) error
-	Top(ctx context.Context) ([]HotRankingEntry, error)
+	// ListPublishedCandidates 用于滚动热榜：按发布时间筛选候选，同时读取统计窗口内的互动。
+	ListPublishedCandidates(ctx context.Context, publishedSince time.Time, statStartDate, statEndDate string, limit int) ([]HotCandidate, error)
+	// ListEngagedCandidates 用于自然日/自然周榜：候选是周期内产生过互动的 ready 视频。
+	ListEngagedCandidates(ctx context.Context, statStartDate, statEndDate string, limit int) ([]HotCandidate, error)
+	// Rebuild 用本次计算结果替换指定榜单。
+	Rebuild(ctx context.Context, board string, entries []HotRankingEntry) error
+	// Top 读取指定榜单。
+	Top(ctx context.Context, board string) ([]HotRankingEntry, error)
 	VideosByIDs(ctx context.Context, ids []int64) ([]FeedVideo, error)
 }
 
-// 推荐流按用户行为和候选视频快照生成个人榜单，并在同一会话内保持排序不变。
+// HotPoints 是热榜的基础权重：浏览 1、点赞 2、收藏 3、评论 5。
+// 收藏比点赞更重，因为它代表用户希望之后再次消费。
+func HotPoints(views, likes, favorites, comments int64) float64 {
+	return float64(views) + 2*float64(likes) + 3*float64(favorites) + 5*float64(comments)
+}
+
+// HotScore 用于滚动热榜：浏览、点赞、收藏、评论的加权总量除以内容年龄的 1.5 次方，
+// 让新内容有追赶机会。
+func HotScore(views, likes, favorites, comments int64, publishedAt, now time.Time) float64 {
+	ageHours := now.Sub(publishedAt).Hours()
+	if ageHours < 0 {
+		ageHours = 0
+	}
+	return HotPoints(views, likes, favorites, comments) / math.Pow(ageHours+2, 1.5)
+}
+
+// HotPeriodScore 用于日榜/周榜：周期本身就是公平窗口，不再叠加年龄衰减。
+func HotPeriodScore(views, likes, favorites, comments int64) float64 {
+	return HotPoints(views, likes, favorites, comments)
+}
 
 // RecommendScore 根据候选作者、互动数据、用户作者兴趣集合和发布时间计算推荐分数。
-// 关注作者加 30 分、点赞过作者加 12 分、评论过作者加 8 分；互动分最高 30 分，新内容加分在 24 小时内由 10 分线性衰减至 0。
-func RecommendScore(authorID int64, views, likes, comments int64, interest ViewerAuthorInterestSets, publishedAt, now time.Time) float64 {
+// 关注作者加 30 分、点赞过作者加 12 分、收藏过作者加 10 分、评论过作者加 8 分；
+// 互动分最高 30 分，新内容加分在 24 小时内由 10 分线性衰减至 0。
+func RecommendScore(authorID int64, views, likes, favorites, comments int64, interest ViewerAuthorInterestSets, publishedAt, now time.Time) float64 {
 	score := 0.0
 
-	// 1. 根据用户与候选作者的关系累加兴趣分。
 	if _, ok := interest.FollowedAuthorIDs[authorID]; ok {
 		score += 30
 	}
 	if _, ok := interest.LikedAuthorIDs[authorID]; ok {
 		score += 12
 	}
+	if _, ok := interest.FavoritedAuthorIDs[authorID]; ok {
+		score += 10
+	}
 	if _, ok := interest.CommentedAuthorIDs[authorID]; ok {
 		score += 8
 	}
 
-	// 2. 对浏览、点赞和评论计数做 log2 压缩，限制互动热度最高 30 分。
+	// 收藏是更强的主动信号，因此比对点赞多一档权重。
 	engagementScore := log2(1+float64(views)) +
 		2*log2(1+float64(likes)) +
-		3*log2(1+float64(comments))
+		3*log2(1+float64(comments)) +
+		3*log2(1+float64(favorites))
 	if engagementScore > 30 {
 		engagementScore = 30
 	}
 	score += engagementScore
 
-	// 3. 内容在发布后 24 小时内获得新鲜度加分，之后不再加分。
 	ageHours := now.Sub(publishedAt).Hours()
 	if ageHours < 0 {
 		ageHours = 0
 	}
 	if ageHours < 24 {
-		fresh := 10 * (1 - ageHours/24)
-		score += fresh
+		score += 10 * (1 - ageHours/24)
 	}
 
 	return score
 }
 
-// log2 让推荐公式直接使用业务中常见的对数写法。
 func log2(value float64) float64 {
 	return math.Log2(value)
 }
 
-// RecommendCandidate 保存推荐候选的基础信息；互动计数由共享统计仓储批量补齐。
+// RecommendCandidate 保存推荐候选的基础信息；互动计数由统计读模型批量补齐。
 type RecommendCandidate struct {
 	VideoID int64
-	// UserID 用于匹配当前用户关注、点赞或评论过的作者。
-	UserID      int64
+	UserID  int64
+	// PublishedAt 使用 videos.published_at，缺失时回退 created_at。
 	PublishedAt time.Time
 }
 
-// ViewerAuthorInterestSets 按关注、点赞和评论行为保存当前用户感兴趣的作者 ID 集合。
+// ViewerAuthorInterestSets 按关注、点赞、收藏和评论行为保存当前用户感兴趣的作者 ID 集合。
 type ViewerAuthorInterestSets struct {
-	// FollowedAuthorIDs 是用户关注的作者 ID 集合。
-	FollowedAuthorIDs map[int64]struct{}
-	// LikedAuthorIDs 是用户点赞过其视频的作者 ID 集合。
-	LikedAuthorIDs map[int64]struct{}
-	// CommentedAuthorIDs 是用户评论过其视频的作者 ID 集合。
+	FollowedAuthorIDs  map[int64]struct{}
+	LikedAuthorIDs     map[int64]struct{}
+	FavoritedAuthorIDs map[int64]struct{}
 	CommentedAuthorIDs map[int64]struct{}
 }
 
 // RecommendationEntry 保存推荐排名、可读理由和计算该排名时的互动统计快照。
-// Reasons 会透给前端，用来演示“这条视频为什么被推荐”，不做黑盒推荐。
 type RecommendationEntry struct {
-	VideoID      int64
-	Score        float64
-	Reasons      []string
-	LikeCount    int64
-	CommentCount int64
-	ViewCount    int64
+	VideoID       int64
+	Score         float64
+	Reasons       []string
+	LikeCount     int64
+	FavoriteCount int64
+	CommentCount  int64
+	ViewCount     int64
 }
 
 // RecommendationItem 是推荐流最终展示的视频、分数和推荐理由。

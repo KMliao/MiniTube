@@ -30,3 +30,7 @@ testassets/
 
 # docker
 build/
+
+# learning docs
+docs/
+

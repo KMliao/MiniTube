@@ -2,7 +2,6 @@ package infrastructure
 
 import (
 	"MiniTube/internal/feed/domain"
-	videoinfra "MiniTube/internal/video/infrastructure"
 	"context"
 	"fmt"
 	"os"
@@ -46,23 +45,26 @@ func redisIntegrationClient(t *testing.T) *redis.Client {
 func TestRedisHotRankingSnapshotIntegration(t *testing.T) {
 	client := redisIntegrationClient(t)
 	ctx := context.Background()
-	key := fmt.Sprintf("test:feed:hot:%d", time.Now().UnixNano())
+	prefix := fmt.Sprintf("test:feed:hot:%d:", time.Now().UnixNano())
 	ranking := NewHotFeedRepository(nil, client)
-	ranking.key = key
+	ranking.keyPrefix = prefix
+	board := "realtime"
+	key := prefix + board
 	t.Cleanup(func() { _ = client.Del(ctx, key, key+":building").Err() })
 
 	want := domain.HotRankingEntry{
-		VideoID: 73, Score: 8.25, LikeCount: 9, CommentCount: 4, ViewCount: 105,
+		VideoID: 73, Score: 8.25, LikeCount: 9, FavoriteCount: 5, CommentCount: 4, ViewCount: 105,
 	}
-	if err := ranking.Rebuild(ctx, []domain.HotRankingEntry{want}); err != nil {
+	if err := ranking.Rebuild(ctx, board, []domain.HotRankingEntry{want}); err != nil {
 		t.Fatalf("Rebuild() error = %v", err)
 	}
-	entries, err := ranking.Top(ctx)
+	entries, err := ranking.Top(ctx, board)
 	if err != nil {
 		t.Fatalf("Top() error = %v", err)
 	}
 	if len(entries) != 1 || entries[0].VideoID != want.VideoID || entries[0].Score != want.Score ||
-		entries[0].LikeCount != want.LikeCount || entries[0].CommentCount != want.CommentCount || entries[0].ViewCount != want.ViewCount {
+		entries[0].LikeCount != want.LikeCount || entries[0].FavoriteCount != want.FavoriteCount ||
+		entries[0].CommentCount != want.CommentCount || entries[0].ViewCount != want.ViewCount {
 		t.Fatalf("Redis 热榜往返快照不匹配: got=%+v want=%+v", entries, want)
 	}
 
@@ -73,7 +75,7 @@ func TestRedisHotRankingSnapshotIntegration(t *testing.T) {
 	if err := client.ZAdd(ctx, key, redis.Z{Score: 1, Member: fmt.Sprintf("%020d", want.VideoID)}).Err(); err != nil {
 		t.Fatalf("写入旧格式 member: %v", err)
 	}
-	if _, err := ranking.Top(ctx); err == nil {
+	if _, err := ranking.Top(ctx, board); err == nil {
 		t.Fatal("Top() 接受了旧格式热榜 member")
 	}
 }
@@ -89,7 +91,7 @@ func TestRedisRecommendationSnapshotIntegration(t *testing.T) {
 
 	want := domain.RecommendationEntry{
 		VideoID: 81, Score: 19.5, Reasons: []string{"engagement"},
-		LikeCount: 11, CommentCount: 5, ViewCount: 230,
+		LikeCount: 11, FavoriteCount: 7, CommentCount: 5, ViewCount: 230,
 	}
 	if err := repository.Reset(ctx, userID, sessionID, []domain.RecommendationEntry{want}); err != nil {
 		t.Fatalf("Reset() error = %v", err)
@@ -99,7 +101,8 @@ func TestRedisRecommendationSnapshotIntegration(t *testing.T) {
 		t.Fatalf("Page() error = %v", err)
 	}
 	if hasMore || len(entries) != 1 || entries[0].VideoID != want.VideoID || entries[0].Score != want.Score ||
-		entries[0].LikeCount != want.LikeCount || entries[0].CommentCount != want.CommentCount || entries[0].ViewCount != want.ViewCount {
+		entries[0].LikeCount != want.LikeCount || entries[0].FavoriteCount != want.FavoriteCount ||
+		entries[0].CommentCount != want.CommentCount || entries[0].ViewCount != want.ViewCount {
 		t.Fatalf("Redis 推荐会话往返快照不匹配: entries=%+v hasMore=%v", entries, hasMore)
 	}
 
@@ -113,27 +116,5 @@ func TestRedisRecommendationSnapshotIntegration(t *testing.T) {
 	}
 	if _, _, err := repository.Page(ctx, userID, sessionID, 0, 10); err == nil {
 		t.Fatal("Page() 接受了缺少统计快照版本的旧推荐 member")
-	}
-}
-
-func TestRedisFeedStatsRepositoryReadsViewsFromSharedUnversionedKey(t *testing.T) {
-	client := redisIntegrationClient(t)
-	ctx := context.Background()
-	videoID := time.Now().UnixNano()
-	member := fmt.Sprintf("%d", videoID)
-	t.Cleanup(func() { _ = client.ZRem(ctx, viewKey, member).Err() })
-
-	writer := videoinfra.NewRedisViewCounter(client)
-	// 三条 Feed 流通过同一个浏览量读取器读取视频域维护的 Redis 计数。
-	statsRepository := NewFeedVideoStatsRepository(nil, client)
-	if err := writer.IncrView(ctx, videoID); err != nil {
-		t.Fatalf("IncrView() error = %v", err)
-	}
-	counts, err := statsRepository.ViewCounts(ctx, []int64{videoID})
-	if err != nil {
-		t.Fatalf("ViewCounts() error = %v", err)
-	}
-	if counts[videoID] != 1 {
-		t.Fatalf("浏览量读写 key 不一致，video %d 的计数 = %d", videoID, counts[videoID])
 	}
 }

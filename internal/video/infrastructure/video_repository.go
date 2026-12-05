@@ -193,9 +193,10 @@ func updateVideo(ctx context.Context, db *gorm.DB, video *domain.Video) error {
 		Where("id = ? AND version = ?", video.ID, video.Version).
 		// 定义一个map[string]any显式更新指定的字段
 		Updates(map[string]any{
-			"title":       video.Title,
-			"description": video.Description,
-			"status":      video.Status,
+			"title":        video.Title,
+			"description":  video.Description,
+			"status":       video.Status,
+			"published_at": video.PublishedAt,
 			// 领取令牌和租约随状态一起保存；处理完成/失败时置空以允许后续清理。
 			"transcode_claim_token": video.TranscodeClaimToken,
 			"transcode_lease_until": video.TranscodeLeaseUntil,

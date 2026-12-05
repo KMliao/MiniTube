@@ -9,13 +9,16 @@ import (
 // 对应视频表结构的结构体
 type Video struct {
 	// 但凡涉及到id的都用最大的int64
-	ID int64 `gorm:"primaryKey;autoIncrement;index:idx_videos_status_id,priority:2;index:idx_videos_user_status_id,priority:3"`
+	ID int64 `gorm:"primaryKey;autoIncrement;index:idx_videos_status_id,priority:2;index:idx_videos_user_status_id,priority:3;index:idx_videos_status_published,priority:3"`
 	// user_id 是作者 ID；当前由应用层校验用户存在，复合索引支持作者视频和任务列表查询。
 	UserID      int64  `gorm:"not null;index:idx_videos_user_status_id,priority:1"`
 	Title       string `gorm:"not null;size:128"`
 	Description string `gorm:"not null;size:1024;default:''"`
 	// 视频处理状态由服务端维护：新任务从 uploading 开始，对外公开时必须为 ready。
-	Status string `gorm:"not null;size:16;index:idx_videos_status_id,priority:1;index:idx_videos_user_status_id,priority:2"`
+	Status string `gorm:"not null;size:16;index:idx_videos_status_id,priority:1;index:idx_videos_user_status_id,priority:2;index:idx_videos_status_published,priority:1"`
+	// PublishedAt 是视频首次进入 ready 的时间，供热榜和推荐按发布时间筛选；
+	// created_at 只是上传任务创建时间，不能代表真正对外可消费的时间。
+	PublishedAt *time.Time `gorm:"column:published_at;index:idx_videos_status_published,priority:2"`
 	// TranscodeClaimToken 标识当前领取转码任务的 worker；空值表示没有有效领取者。
 	TranscodeClaimToken *string `gorm:"column:transcode_claim_token;type:char(32)"`
 	// TranscodeLeaseUntil 是领取租约的到期时间；worker 崩溃后可在租约过期时重新领取。

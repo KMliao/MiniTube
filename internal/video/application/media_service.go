@@ -100,9 +100,14 @@ func (s *MediaService) ProcessJob(ctx context.Context, job domain.TranscodeJob) 
 		return fmt.Errorf("为视频生成封面 %d: %w", job.VideoID, err)
 	}
 	// 5. 保存两个产物地址并将视频状态推进为 ready。
+	// published_at 只在首次进入 ready 时写入；后续重试不会把发布时间往后推。
 	video.RenditionObjectKey = renditionKey
 	video.CoverObjectKey = coverKey
 	video.Status = domain.StatusReady
+	if video.PublishedAt == nil {
+		publishedAt := time.Now()
+		video.PublishedAt = &publishedAt
+	}
 	video.TranscodeClaimToken = nil
 	video.TranscodeLeaseUntil = nil
 	if err := s.repo.Save(ctx, video); err != nil {

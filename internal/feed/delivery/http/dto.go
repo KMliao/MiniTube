@@ -7,8 +7,7 @@ import (
 
 // feed流只有响应体，不需要请求体
 
-// feedvideo视频载体的对外视图
-// 会被关注流和hot流使用
+// feedvideo视频载体的对外视图，关注流、收藏流、热榜和推荐流共用。
 type FeedVideoResponse struct {
 	ID          int64     `json:"id"`
 	UserID      int64     `json:"user_id"`
@@ -17,27 +16,31 @@ type FeedVideoResponse struct {
 	Status      string    `json:"status"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
-	// 无论是否登录都返回点赞状态；匿名请求固定为 false。
-	LikedByMe    bool  `json:"liked_by_me"`
-	LikeCount    int64 `json:"like_count"`
-	CommentCount int64 `json:"comment_count"`
-	ViewCount    int64 `json:"view_count"`
+	// 无论是否登录都返回点赞/收藏状态；匿名请求固定为 false。
+	LikedByMe     bool  `json:"liked_by_me"`
+	FavoritedByMe bool  `json:"favorited_by_me"`
+	LikeCount     int64 `json:"like_count"`
+	FavoriteCount int64 `json:"favorite_count"`
+	CommentCount  int64 `json:"comment_count"`
+	ViewCount     int64 `json:"view_count"`
 }
 
 // FeedVideo转对外视图
 func NewFeedVideoResponse(v domain.FeedVideo) FeedVideoResponse {
 	return FeedVideoResponse{
-		ID:           v.ID,
-		UserID:       v.UserID,
-		Title:        v.Title,
-		Description:  v.Description,
-		Status:       v.Status,
-		CreatedAt:    v.CreatedAt,
-		UpdatedAt:    v.UpdatedAt,
-		LikedByMe:    v.LikedByMe,
-		LikeCount:    v.LikeCount,
-		CommentCount: v.CommentCount,
-		ViewCount:    v.ViewCount,
+		ID:            v.ID,
+		UserID:        v.UserID,
+		Title:         v.Title,
+		Description:   v.Description,
+		Status:        v.Status,
+		CreatedAt:     v.CreatedAt,
+		UpdatedAt:     v.UpdatedAt,
+		LikedByMe:     v.LikedByMe,
+		FavoritedByMe: v.FavoritedByMe,
+		LikeCount:     v.LikeCount,
+		FavoriteCount: v.FavoriteCount,
+		CommentCount:  v.CommentCount,
+		ViewCount:     v.ViewCount,
 	}
 }
 
@@ -66,9 +69,13 @@ type HotFeedItemResponse struct {
 	Score float64 `json:"score"`
 }
 
-// Hot流整个榜单所有视频的响应
+// Hot流整个榜单所有视频的响应。
+// Board 区分实时/日榜/周榜，WindowStart/WindowEnd 让前端能展示榜单口径。
 type HotFeedResponse struct {
-	Feed []HotFeedItemResponse `json:"feed"`
+	Feed        []HotFeedItemResponse `json:"feed"`
+	Board       string                `json:"board"`
+	WindowStart time.Time             `json:"window_start"`
+	WindowEnd   time.Time             `json:"window_end"`
 }
 
 // 推荐流单条响应。

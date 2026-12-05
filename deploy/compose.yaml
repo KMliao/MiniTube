@@ -79,6 +79,7 @@ services:
       - ../migrations/000004_video_upload_resume_metadata.up.sql:/docker-entrypoint-initdb.d/004_video_upload_resume_metadata.sql:ro
       - ../migrations/000005_feed_query_indexes.up.sql:/docker-entrypoint-initdb.d/005_feed_query_indexes.sql:ro
       - ../migrations/000006_video_transcode_claim_lease.up.sql:/docker-entrypoint-initdb.d/006_video_transcode_claim_lease.sql:ro
+      - ../migrations/000007_social_stats_favorites.up.sql:/docker-entrypoint-initdb.d/007_social_stats_favorites.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
       interval: 5s

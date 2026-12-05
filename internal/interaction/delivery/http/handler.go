@@ -46,6 +46,9 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *InteractionHandler, auth gin.Handl
 	rg.POST("/videos/:id/like", auth, ratelimiter.UserWrite("interaction:like"), h.Like)
 	// 给视频取消点赞
 	rg.DELETE("/videos/:id/like", auth, ratelimiter.UserWrite("interaction:unlike"), h.Unlike)
+	// 收藏/取消收藏
+	rg.POST("/videos/:id/favorite", auth, ratelimiter.UserWrite("interaction:favorite"), h.Favorite)
+	rg.DELETE("/videos/:id/favorite", auth, ratelimiter.UserWrite("interaction:unfavorite"), h.Unfavorite)
 	// 给视频发评论
 	rg.POST("/videos/:id/comments", auth, ratelimiter.UserWrite("interaction:add_comment"), h.AddComment)
 	// 关注某人
@@ -102,6 +105,50 @@ func (h *InteractionHandler) Unlike(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, LikeResponse{Liked: false, LikeCount: count})
+}
+
+// Favorite 收藏视频，返回当前收藏总数。
+func (h *InteractionHandler) Favorite(c *gin.Context) {
+	userID, ok := web.UserIDFrom(c)
+	if !ok {
+		web.WriteError(c, http.StatusUnauthorized, "操作需要登录")
+		return
+	}
+	videoID, ok := parseID(c)
+	if !ok {
+		web.WriteError(c, http.StatusBadRequest, "视频id无效")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), interactionRequestTimeout)
+	defer cancel()
+	count, err := h.svc.FavoriteVideo(ctx, userID, videoID)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, FavoriteResponse{Favorited: true, FavoriteCount: count})
+}
+
+// Unfavorite 取消收藏，返回当前收藏总数。
+func (h *InteractionHandler) Unfavorite(c *gin.Context) {
+	userID, ok := web.UserIDFrom(c)
+	if !ok {
+		web.WriteError(c, http.StatusUnauthorized, "操作需要登录")
+		return
+	}
+	videoID, ok := parseID(c)
+	if !ok {
+		web.WriteError(c, http.StatusBadRequest, "视频id无效")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), interactionRequestTimeout)
+	defer cancel()
+	count, err := h.svc.UnfavoriteVideo(ctx, userID, videoID)
+	if err != nil {
+		h.respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, FavoriteResponse{Favorited: false, FavoriteCount: count})
 }
 
 // 关注

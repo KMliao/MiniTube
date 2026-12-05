@@ -20,6 +20,12 @@ type LikeResponse struct {
 	LikeCount int64 `json:"like_count"`
 }
 
+// 收藏与点赞类似，没有请求体。
+type FavoriteResponse struct {
+	Favorited     bool  `json:"favorited"`
+	FavoriteCount int64 `json:"favorite_count"`
+}
+
 // 评论的对外视图
 type CommentResponse struct {
 	ID        int64     `json:"id"`
@@ -45,4 +51,3 @@ type CommentPageResponse struct {
 	NextCursor int64             `json:"next_cursor"`
 	HasMore    bool              `json:"has_more"`
 }
-

@@ -69,6 +69,36 @@ func (s *InteractionService) UnlikeVideo(ctx context.Context, userID, videoID in
 	return count, nil
 }
 
+// FavoriteVideo 收藏一个当前可见的视频，并返回操作后的收藏总数。
+func (s *InteractionService) FavoriteVideo(ctx context.Context, userID, videoID int64) (int64, error) {
+	// 1. 收藏和点赞一样，只允许对当前公开的视频建立关系。
+	if err := s.gates.EnsureVideoVisible(ctx, videoID); err != nil {
+		return 0, fmt.Errorf("确认视频%d处于发布状态: %w", videoID, err)
+	}
+	// 2. 幂等写入收藏关系。
+	if err := s.repo.InsertFavorite(ctx, userID, videoID); err != nil {
+		return 0, fmt.Errorf("插入用户%d对视频%d的收藏: %w", userID, videoID, err)
+	}
+	// 3. 返回关系表中的精确当前收藏数。
+	count, err := s.repo.CountFavorites(ctx, videoID)
+	if err != nil {
+		return 0, fmt.Errorf("统计视频%d的收藏总数: %w", videoID, err)
+	}
+	return count, nil
+}
+
+// UnfavoriteVideo 取消收藏；已经不可见的视频也允许清理旧关系。
+func (s *InteractionService) UnfavoriteVideo(ctx context.Context, userID, videoID int64) (int64, error) {
+	if err := s.repo.DeleteFavorite(ctx, userID, videoID); err != nil {
+		return 0, fmt.Errorf("取消用户%d对视频%d的收藏: %w", userID, videoID, err)
+	}
+	count, err := s.repo.CountFavorites(ctx, videoID)
+	if err != nil {
+		return 0, fmt.Errorf("统计视频%d的收藏总数: %w", videoID, err)
+	}
+	return count, nil
+}
+
 // Follow 为用户建立关注关系。
 // 流程：拒绝关注自己 -> 确认被关注用户存在 -> 幂等写入关注关系。
 func (s *InteractionService) Follow(ctx context.Context, followerID, followeeID int64) error {

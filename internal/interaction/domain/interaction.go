@@ -7,8 +7,8 @@ import (
 )
 
 // 将社交行为抽象出一个业务层来
-// 包含点赞/评论/关注
-// 只有评论有实体,因为需要被get到以对外展示,点赞和关注这种表示某种关系的可以不要实体
+// 包含点赞/收藏/评论/关注
+// 只有评论有实体,因为需要被get到以对外展示,点赞/收藏/关注这种表示某种关系的可以不要实体
 
 // 社交领域错误
 var (
@@ -42,6 +42,12 @@ type InteractionRepository interface {
 	DeleteLike(ctx context.Context, userID, videoID int64) error
 	// 统计一个视频的点赞数
 	CountLikes(ctx context.Context, videoID int64) (int64, error)
+	// 收藏
+	InsertFavorite(ctx context.Context, userID, videoID int64) error
+	// 取消收藏
+	DeleteFavorite(ctx context.Context, userID, videoID int64) error
+	// 统计一个视频的收藏数
+	CountFavorites(ctx context.Context, videoID int64) (int64, error)
 	// 插入一条评论，用户id和视频id在comment实体内部了，所以不用传
 	InsertComment(ctx context.Context, c *Comment) error
 	// 返回一页评论，多取一条用于设置hasmore

@@ -69,14 +69,19 @@ func main() {
 	videoRepo := videoinfra.NewVideoRepository(db)
 	feedStats := feedinfra.NewFeedVideoStatsRepository(db, rdb)
 	followingRepo := feedinfra.NewFollowingFeedRepository(db)
+	favoriteRepo := feedinfra.NewFavoriteFeedRepository(db)
 	hotRepo := feedinfra.NewHotFeedRepository(db, rdb)
 	recommendRepo := feedinfra.NewRecommendFeedRepository(db, rdb)
-	feedSvc := application.NewFeedService(followingRepo, hotRepo, recommendRepo, feedStats)
+	feedSvc := application.NewFeedService(followingRepo, favoriteRepo, hotRepo, recommendRepo, feedStats)
 	dispatcher := videoapp.NewTranscodeOutboxDispatcher(videoRepo, jobPublisher)
 
 	// 4. 热榜按配置周期刷新；outbox 持续扫描数据库，补发尚未投递的转码事件。
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// 旧版本的浏览量只存在 Redis ZSet 中；启动时做一次幂等迁移，之后 MySQL 是唯一读源。
+	if err := feedStats.BackfillViewCounts(ctx); err != nil {
+		log.Warn("迁移旧浏览量到MySQL失败，稍后可通过重启重试", "error", err)
+	}
 	hotDone := application.StartHotFeedRefresh(ctx, feedSvc, cfg.Feed.RefreshInterval, log)
 	outboxDone := dispatcher.Run(ctx)
 	log.Info("后台调度服务启动", "hot_refresh_interval", cfg.Feed.RefreshInterval)

@@ -17,8 +17,8 @@ const (
 	recommendFeedPrefix = "feed:recommend:"
 	// 会话在此时间内没有继续翻页时过期，客户端需要创建新会话。
 	recommendFeedTTL = time.Hour
-	// member 中的版本号用于拒绝缺少互动统计快照的旧格式数据。
-	recommendStatsSnapshotVersion   = 1
+	// member 中的版本号用于拒绝缺少收藏/互动统计快照的旧格式数据。
+	recommendStatsSnapshotVersion   = 2
 	recommendRankingMemberIDPadding = 20
 )
 
@@ -43,9 +43,9 @@ func (r *RecommendFeedRepository) RecentPublished(ctx context.Context, since tim
 	var candidates []domain.RecommendCandidate
 	err := r.db.WithContext(ctx).
 		Table("videos AS v").
-		Select("v.id AS video_id, v.user_id AS user_id, v.created_at AS published_at").
+		Select("v.id AS video_id, v.user_id AS user_id, COALESCE(v.published_at, v.created_at) AS published_at").
 		Where("v.status IN ?", domain.PublishedVideoStatuses).
-		Where("v.created_at >= ?", since).
+		Where("COALESCE(v.published_at, v.created_at) >= ?", since).
 		Order("v.id DESC").
 		Limit(limit).
 		Scan(&candidates).Error
@@ -79,6 +79,7 @@ func (r *RecommendFeedRepository) AuthorInterestSets(ctx context.Context, viewer
 	authorInterestSets := domain.ViewerAuthorInterestSets{
 		FollowedAuthorIDs:  make(map[int64]struct{}),
 		LikedAuthorIDs:     make(map[int64]struct{}),
+		FavoritedAuthorIDs: make(map[int64]struct{}),
 		CommentedAuthorIDs: make(map[int64]struct{}),
 	}
 
@@ -109,7 +110,21 @@ func (r *RecommendFeedRepository) AuthorInterestSets(ctx context.Context, viewer
 		authorInterestSets.LikedAuthorIDs[authorID] = struct{}{}
 	}
 
-	// 3. 查询用户评论过的视频作者。
+	// 3. 查询用户收藏过的视频作者。收藏是较强的主动兴趣信号。
+	var favoritedAuthorIDs []int64
+	if err := r.db.WithContext(ctx).Raw(
+		`SELECT DISTINCT v.user_id
+		 FROM video_favorites AS f
+		 JOIN videos AS v ON v.id = f.video_id
+		 WHERE f.user_id = ?`, viewerID,
+	).Scan(&favoritedAuthorIDs).Error; err != nil {
+		return authorInterestSets, fmt.Errorf("读取用户 %d 收藏过的作者: %w", viewerID, err)
+	}
+	for _, authorID := range favoritedAuthorIDs {
+		authorInterestSets.FavoritedAuthorIDs[authorID] = struct{}{}
+	}
+
+	// 4. 查询用户评论过的视频作者。
 	var commentedAuthorIDs []int64
 	if err := r.db.WithContext(ctx).Raw(
 		`SELECT DISTINCT v.user_id
@@ -133,6 +148,7 @@ type recommendMember struct {
 	VideoID         int64    `json:"video_id"`
 	Reasons         []string `json:"reasons"`
 	LikeCount       int64    `json:"like_count"`
+	FavoriteCount   int64    `json:"favorite_count"`
 	CommentCount    int64    `json:"comment_count"`
 	ViewCount       int64    `json:"view_count"`
 }
@@ -148,6 +164,7 @@ func encodeRecommendMember(entry domain.RecommendationEntry) (string, error) {
 		VideoID:         entry.VideoID,
 		Reasons:         entry.Reasons,
 		LikeCount:       entry.LikeCount,
+		FavoriteCount:   entry.FavoriteCount,
 		CommentCount:    entry.CommentCount,
 		ViewCount:       entry.ViewCount,
 	})
@@ -169,11 +186,12 @@ func decodeRecommendMember(member string) (domain.RecommendationEntry, error) {
 		return domain.RecommendationEntry{}, fmt.Errorf("推荐 member 视频 ID 不合法: %w", domain.ErrInvalidCursor)
 	}
 	return domain.RecommendationEntry{
-		VideoID:      raw.VideoID,
-		Reasons:      raw.Reasons,
-		LikeCount:    raw.LikeCount,
-		CommentCount: raw.CommentCount,
-		ViewCount:    raw.ViewCount,
+		VideoID:       raw.VideoID,
+		Reasons:       raw.Reasons,
+		LikeCount:     raw.LikeCount,
+		FavoriteCount: raw.FavoriteCount,
+		CommentCount:  raw.CommentCount,
+		ViewCount:     raw.ViewCount,
 	}, nil
 }
 
