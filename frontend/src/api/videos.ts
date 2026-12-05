@@ -1,6 +1,7 @@
 import { api } from '@/api/client'
 import type {
   ReadyVideosResponse,
+  UploadTasksResponse,
   VideoLite,
   VideoListResponse,
   UploadPartsResponse,
@@ -44,6 +45,11 @@ export async function listVideosByUser(userId: number, maxPages = 5): Promise<Vi
 /** 当前登录用户全部已转码完成的视频。 */
 export function listMyReadyVideos(): Promise<ReadyVideosResponse> {
   return api<ReadyVideosResponse>('/videos/mine/ready')
+}
+
+/** 当前登录用户仍在进行中的上传/转码任务。 */
+export function listMyTasks(signal?: AbortSignal): Promise<UploadTasksResponse> {
+  return api<UploadTasksResponse>('/videos/mine/tasks', { signal })
 }
 
 export function createUpload(

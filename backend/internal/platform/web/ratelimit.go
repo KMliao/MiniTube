@@ -85,11 +85,12 @@ const (
 	defaultPartURLBurst            = 200
 	defaultCompletePerMinute       = 6
 	defaultCompleteBurst           = 2
-	defaultMediaURLPerMinute       = 30
-	defaultMediaURLBurst           = 10
-	defaultCoverURLPerMinute       = 600
-	defaultCoverURLBurst           = 120
-	maxWeightedRequestBody         = 8 * 1024
+	// Feed 滑动会预加载当前项前后内容，播放 URL 额度需要覆盖短时间连续翻页。
+	defaultMediaURLPerMinute = 120
+	defaultMediaURLBurst     = 30
+	defaultCoverURLPerMinute = 600
+	defaultCoverURLBurst     = 120
+	maxWeightedRequestBody   = 8 * 1024
 )
 
 type rateRule struct {

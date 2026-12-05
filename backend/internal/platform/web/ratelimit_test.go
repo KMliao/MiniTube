@@ -30,7 +30,10 @@ func TestConfiguredRuleUsesDefaultsAndExplicitValues(t *testing.T) {
 func TestRateLimiterSplitsPlayAndCoverDefaults(t *testing.T) {
 	limiter := NewRateLimiter(nil, config.RateLimitConfig{})
 	if limiter.mediaURL != (rateRule{perMinute: defaultMediaURLPerMinute, burst: defaultMediaURLBurst}) {
-		t.Fatalf("播放额度不应被封面调整影响: %+v", limiter.mediaURL)
+		t.Fatalf("播放额度应覆盖 Feed 连续滑动: %+v", limiter.mediaURL)
+	}
+	if limiter.mediaURL.perMinute != 120 || limiter.mediaURL.burst != 30 {
+		t.Fatalf("播放默认额度 = %+v, want 120/min burst 30", limiter.mediaURL)
 	}
 	if limiter.coverURL != (rateRule{perMinute: defaultCoverURLPerMinute, burst: defaultCoverURLBurst}) {
 		t.Fatalf("封面默认额度不正确: %+v", limiter.coverURL)

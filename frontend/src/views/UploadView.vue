@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   AlertTriangle,
   Check,
@@ -17,11 +18,12 @@ import {
   completeUpload,
   createUpload,
   getVideo,
+  listMyTasks,
   listUploadedParts,
   signPartUrls,
 } from '@/api/videos'
 import { ApiError } from '@/api/client'
-import type { VideoLite } from '@/api/types'
+import type { UploadTask, VideoLite } from '@/api/types'
 import { coverUrl, proxiedStorageUrl } from '@/lib/media'
 import { formatBytes, formatDuration, statusLabel } from '@/lib/format'
 import { sleep } from '@/lib/collection'
@@ -61,6 +63,7 @@ interface SavedTask {
   createdAt: string
 }
 
+const route = useRoute()
 const fileInput = ref<HTMLInputElement | null>(null)
 const file = ref<File | null>(null)
 const previewUrl = ref('')
@@ -75,6 +78,8 @@ const notice = ref('')
 const videoId = ref<number | null>(null)
 const finalVideo = ref<VideoLite | null>(null)
 const savedTask = ref<SavedTask | null>(null)
+// 从任务队列跳转过来时，先记住服务端任务，用户选择原文件后再恢复上传。
+const resumeTask = ref<UploadTask | null>(null)
 
 const partTotal = ref(0)
 const partDone = ref(0)
@@ -317,6 +322,10 @@ async function acceptFile(next: File): Promise<void> {
     toast('视频文件为空', 'error')
     return
   }
+  if (resumeTask.value && resumeTask.value.file_size > 0 && next.size !== resumeTask.value.file_size) {
+    toast('选择的文件大小与待续传任务不一致，请选择原文件', 'error')
+    return
+  }
 
   revokePreview()
   file.value = next
@@ -336,13 +345,19 @@ async function acceptFile(next: File): Promise<void> {
   eta.value = 0
   logs.value = []
 
-  const task = savedTask.value
-  if (task && task.fileName === next.name && task.fileSize === next.size) {
-    title.value = task.title || title.value
-    notice.value =
-      task.chunkSize === chunkSize.value
-        ? '检测到未完成的上传，开始后会从上次中断的位置继续。'
-        : '上传设置已更新，开始后会重新上传。'
+  if (resumeTask.value) {
+    title.value = resumeTask.value.title
+    description.value = resumeTask.value.description
+    notice.value = '已选择待续传文件，点击开始上传继续'
+  } else {
+    const task = savedTask.value
+    if (task && task.fileName === next.name && task.fileSize === next.size) {
+      title.value = task.title || title.value
+      notice.value =
+        task.chunkSize === chunkSize.value
+          ? '检测到未完成的上传，开始后会从上次中断的位置继续。'
+          : '上传设置已更新，开始后会重新上传。'
+    }
   }
 
   const result = await readVideoMeta(next)
@@ -377,6 +392,7 @@ function removeFile(): void {
   phase.value = 'idle'
   error.value = ''
   notice.value = ''
+  resumeTask.value = null
   partTotal.value = 0
   partDone.value = 0
   uploadedBytes.value = 0
@@ -488,6 +504,18 @@ async function uploadMissingParts(
   addLog('所有分片上传完成', 'ok')
 }
 
+// 详情接口只返回 ready 视频；上传中和转码中的任务要从 mine/tasks 读取。
+async function getTaskOrVideo(videoId: number): Promise<VideoLite> {
+  try {
+    const response = await listMyTasks()
+    const task = (response.tasks ?? []).find((item) => item.id === videoId)
+    if (task) return task
+  } catch {
+    // 任务列表失败时再尝试公开详情。
+  }
+  return getVideo(videoId)
+}
+
 async function pollUntilSettled(targetVideoId: number): Promise<void> {
   phase.value = 'processing'
   addLog('等待 Worker 转码，最多轮询 10 分钟', 'info')
@@ -498,7 +526,7 @@ async function pollUntilSettled(targetVideoId: number): Promise<void> {
     await sleep(3000)
     if (disposed) return
     try {
-      const latest = await getVideo(targetVideoId)
+      const latest = await getTaskOrVideo(targetVideoId)
       finalVideo.value = latest
       if (latest.status === 'ready') {
         phase.value = 'ready'
@@ -595,9 +623,33 @@ async function startUpload(): Promise<void> {
       task = null
     }
 
+    if (!task && resumeTask.value) {
+      const serverTask = resumeTask.value
+      if (serverTask.file_size > 0 && target.size !== serverTask.file_size) {
+        throw new Error('选择的文件大小与待续传任务不一致，请选择原文件')
+      }
+      if (serverTask.file_sha256) {
+        addLog('正在校验待续传文件指纹', 'info')
+        const hash = await sha256File(target)
+        if (hash !== serverTask.file_sha256) {
+          throw new Error('文件内容与待续传任务不一致，请选择原文件')
+        }
+      }
+      task = {
+        videoId: serverTask.id,
+        fileName: target.name,
+        fileSize: target.size,
+        title: serverTask.title,
+        chunkSize: serverTask.part_size > 0 ? serverTask.part_size : chunkSize.value,
+        createdAt: new Date().toISOString(),
+      }
+      saveTask(task)
+      resumeTask.value = null
+    }
+
     if (task) {
       // 任务可能已经处理完或已被取消，先确认还能不能续传。
-      const existing = await getVideo(task.videoId)
+      const existing = await getTaskOrVideo(task.videoId)
       if (existing.status !== 'uploading') {
         clearSavedTask()
         task = null
@@ -714,13 +766,13 @@ async function abortCurrent(): Promise<void> {
 
   if (targetId) {
     try {
-      const latest = await getVideo(targetId)
+      const latest = await getTaskOrVideo(targetId)
       if (await applyLatestVideo(latest, 'Abort 返回')) return
     } catch (err) {
       // Complete 已先一步成功时 Abort 会返回 409；以服务端当前状态为准，不能误显示成已取消。
       addLog(`终止接口返回：${errorText(err)}`, 'warn')
       try {
-        const latest = await getVideo(targetId)
+        const latest = await getTaskOrVideo(targetId)
         if (await applyLatestVideo(latest, '服务端当前状态')) return
       } catch {
         // 查询也失败时继续走本地取消收尾。
@@ -741,13 +793,13 @@ async function discardSavedTask(): Promise<void> {
   const task = savedTask.value
   if (!task) return
   try {
-    const latest = await getVideo(task.videoId)
+    const latest = await getTaskOrVideo(task.videoId)
     if (await applyLatestVideo(latest, '放弃任务')) return
     toast('已清理未完成任务', 'success')
   } catch {
     // Abort 返回 409 通常说明 Complete 已成功，读一次最新状态再决定是否还能清理。
     try {
-      const latest = await getVideo(task.videoId)
+      const latest = await getTaskOrVideo(task.videoId)
       if (await applyLatestVideo(latest, '放弃任务时读取状态')) return
     } catch {
       // 状态也读不到时退回本地清理。
@@ -773,12 +825,37 @@ function resetAll(): void {
 }
 
 onMounted(async () => {
+  const queryTaskID = Number(route.query.task)
+  if (Number.isFinite(queryTaskID) && queryTaskID > 0) {
+    try {
+      const response = await listMyTasks()
+      const selected = (response.tasks ?? []).find((item) => item.id === queryTaskID)
+      if (selected) {
+        videoId.value = selected.id
+        title.value = selected.title
+        description.value = selected.description
+        if (selected.status === 'uploading') {
+          resumeTask.value = selected
+          notice.value = '已选择任务队列中的上传，请选择原文件后点击开始上传'
+          return
+        }
+        notice.value =
+          selected.status === 'failed'
+            ? '该任务已失败，请重新选择文件上传'
+            : '该任务已进入转码流程，不需要手动续传'
+        return
+      }
+    } catch {
+      // 查询失败时继续尝试本地上传记录。
+    }
+  }
+
   const task = readSavedTask()
   savedTask.value = task
   if (!task) return
 
   try {
-    const existing = await getVideo(task.videoId)
+    const existing = await getTaskOrVideo(task.videoId)
     videoId.value = existing.id
     finalVideo.value = existing
     if (existing.status === 'uploading') {

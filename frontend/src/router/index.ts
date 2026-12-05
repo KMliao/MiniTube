@@ -47,6 +47,12 @@ const router = createRouter({
       meta: { title: '注册', guestOnly: true, plain: true },
     },
     {
+      path: '/tasks',
+      name: 'tasks',
+      component: () => import('@/views/TasksView.vue'),
+      meta: { title: '上传任务', requiresAuth: true },
+    },
+    {
       path: '/me',
       name: 'profile',
       component: () => import('@/views/ProfileView.vue'),

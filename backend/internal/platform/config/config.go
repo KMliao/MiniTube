@@ -215,8 +215,9 @@ func Load() (*Config, error) {
 	v.SetDefault("ratelimit.upload_part_url.burst", 200)
 	v.SetDefault("ratelimit.upload_complete.per_minute", 6)
 	v.SetDefault("ratelimit.upload_complete.burst", 2)
-	v.SetDefault("ratelimit.media_url.per_minute", 30)
-	v.SetDefault("ratelimit.media_url.burst", 10)
+	// 播放 URL 仍然比封面保守，但 30/min 不足以支撑 Feed 连续滑动和前后预加载。
+	v.SetDefault("ratelimit.media_url.per_minute", 120)
+	v.SetDefault("ratelimit.media_url.burst", 30)
 	v.SetDefault("ratelimit.cover_url.per_minute", 600)
 	v.SetDefault("ratelimit.cover_url.burst", 120)
 	// 添加上Feed相关配置

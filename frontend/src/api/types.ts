@@ -41,6 +41,18 @@ export interface ReadyVideosResponse {
   videos: VideoLite[]
 }
 
+/** 当前用户未完成的上传/转码任务。 */
+export interface UploadTask extends VideoLite {
+  file_size: number
+  file_sha256: string
+  part_size: number
+  can_resume: boolean
+}
+
+export interface UploadTasksResponse {
+  tasks: UploadTask[]
+}
+
 /** Feed 视频在基础视频字段之外，额外返回互动统计。 */
 export interface FeedVideo extends VideoLite {
   /** 匿名访问时省略；登录后明确返回 true/false。 */

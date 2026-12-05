@@ -5,6 +5,7 @@ import {
   Compass,
   Flame,
   Home,
+  ListTodo,
   LogIn,
   LogOut,
   Upload,
@@ -26,6 +27,7 @@ const items = [
   { key: 'hot', label: '热榜', icon: Flame, tab: 'hot' as HomeTab },
   { key: 'following', label: '关注', icon: Users, tab: 'following' as HomeTab },
   { key: 'upload', label: '发布', icon: Upload, path: '/upload' },
+  { key: 'tasks', label: '任务', icon: ListTodo, path: '/tasks' },
   { key: 'me', label: '我的', icon: UserRound, path: '/me' },
 ]
 
@@ -33,6 +35,7 @@ function isActive(key: string): boolean {
   if (key === 'home') return route.name === 'home'
   if (key === 'hot' || key === 'following') return route.name === 'home' && ui.homeTab === key
   if (key === 'upload') return route.name === 'upload'
+  if (key === 'tasks') return route.name === 'tasks'
   if (key === 'me') return route.name === 'profile'
   return false
 }
@@ -49,6 +52,10 @@ function go(item: (typeof items)[number]): void {
   }
   if (item.key === 'me' && !auth.isAuthenticated()) {
     ui.requireLogin('登录后查看个人主页')
+    return
+  }
+  if (item.key === 'tasks' && !auth.isAuthenticated()) {
+    ui.requireLogin('登录后查看上传任务')
     return
   }
   if (item.path) void router.push(item.path)
