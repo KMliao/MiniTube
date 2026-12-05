@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
@@ -7,7 +7,9 @@ import {
   Check,
   Heart,
   LoaderCircle,
+  Maximize2,
   MessageCircle,
+  Minimize2,
   Plus,
   Share2,
   Sparkles,
@@ -36,6 +38,13 @@ const loading = ref(true)
 const error = ref('')
 const videoError = ref(false)
 const commentsOpen = ref(true)
+const stageEl = ref<HTMLElement | null>(null)
+const nativeFullscreen = ref(false)
+const theater = ref(false)
+let fullscreenFallbackTimer: number | null = null
+let bodyOverflowBeforeTheater = ''
+
+const isFullscreen = computed(() => nativeFullscreen.value || theater.value)
 
 const id = computed(() => Number(route.params.id))
 const author = computed(() => {
@@ -141,9 +150,105 @@ async function share(): Promise<void> {
   }
 }
 
+function clearFullscreenFallback(): void {
+  if (fullscreenFallbackTimer !== null) {
+    window.clearTimeout(fullscreenFallbackTimer)
+    fullscreenFallbackTimer = null
+  }
+}
+
+function enterTheater(): void {
+  if (!theater.value) {
+    bodyOverflowBeforeTheater = document.body.style.overflow
+    theater.value = true
+  }
+  document.body.style.overflow = 'hidden'
+}
+
+function leaveTheater(): void {
+  if (!theater.value) return
+  theater.value = false
+  document.body.style.overflow = bodyOverflowBeforeTheater
+  bodyOverflowBeforeTheater = ''
+}
+
+function syncFullscreenState(): void {
+  nativeFullscreen.value = Boolean(document.fullscreenElement)
+  if (nativeFullscreen.value) {
+    clearFullscreenFallback()
+    leaveTheater()
+  }
+}
+
+function onFullscreenError(): void {
+  clearFullscreenFallback()
+  enterTheater()
+}
+
+async function toggleFullscreen(): Promise<void> {
+  if (theater.value) {
+    leaveTheater()
+    return
+  }
+
+  if (document.fullscreenElement) {
+    try {
+      await document.exitFullscreen()
+    } catch {
+      nativeFullscreen.value = false
+    }
+    return
+  }
+
+  const stage = stageEl.value
+  if (!stage) return
+
+  // 某些嵌入式浏览器会让 requestFullscreen 一直挂起，超时后改用页面内全屏。
+  clearFullscreenFallback()
+  fullscreenFallbackTimer = window.setTimeout(() => {
+    fullscreenFallbackTimer = null
+    if (!document.fullscreenElement) enterTheater()
+  }, 700)
+
+  try {
+    await stage.requestFullscreen()
+    clearFullscreenFallback()
+    nativeFullscreen.value = true
+  } catch {
+    clearFullscreenFallback()
+    enterTheater()
+  }
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  const target = event.target as HTMLElement | null
+  if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+
+  if (event.key === 'Escape' && theater.value) {
+    event.preventDefault()
+    leaveTheater()
+    return
+  }
+
+  if ((event.key === 'f' || event.key === 'F') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    event.preventDefault()
+    void toggleFullscreen()
+  }
+}
+
 watch(id, () => void load())
 onMounted(() => {
   void load()
+  document.addEventListener('fullscreenchange', syncFullscreenState)
+  document.addEventListener('fullscreenerror', onFullscreenError)
+  window.addEventListener('keydown', onKeydown)
+})
+onBeforeUnmount(() => {
+  clearFullscreenFallback()
+  document.removeEventListener('fullscreenchange', syncFullscreenState)
+  document.removeEventListener('fullscreenerror', onFullscreenError)
+  window.removeEventListener('keydown', onKeydown)
+  leaveTheater()
 })
 </script>
 
@@ -167,7 +272,7 @@ onMounted(() => {
     </div>
 
     <div v-else class="detail-layout">
-      <section class="detail-stage">
+      <section ref="stageEl" class="detail-stage" :class="{ 'is-theater': theater }">
         <div class="detail-stage__ambient" :style="{ backgroundImage: `url(${coverUrl(video.id)})` }" />
 
         <video
@@ -176,6 +281,7 @@ onMounted(() => {
           :src="playUrl(video.id)"
           :poster="coverUrl(video.id)"
           controls
+          controlslist="nofullscreen"
           autoplay
           muted
           loop
@@ -193,10 +299,23 @@ onMounted(() => {
           <span>视频暂时无法播放，请稍后重试。</span>
         </div>
 
-        <div class="stage-foot">
-          <span class="stage-foot__status" :class="{ 'is-ready': video.status === 'ready' }">
+        <div class="stage-top">
+          <span class="stage-status" :class="{ 'is-ready': video.status === 'ready' }">
             {{ statusLabel(video.status) }}
           </span>
+          <button
+            v-if="playable && !videoError"
+            type="button"
+            class="stage-fs"
+            :class="{ 'is-active': isFullscreen }"
+            :aria-label="isFullscreen ? '退出全屏' : '全屏播放'"
+            :title="isFullscreen ? '退出全屏 (Esc)' : '全屏播放 (F)'"
+            @click="toggleFullscreen"
+          >
+            <Minimize2 v-if="isFullscreen" :size="17" />
+            <Maximize2 v-else :size="17" />
+            <span>{{ isFullscreen ? '退出全屏' : '全屏' }}</span>
+          </button>
         </div>
       </section>
 
@@ -404,20 +523,29 @@ onMounted(() => {
   backdrop-filter: blur(4px);
 }
 
-.stage-foot {
+.stage-top {
   position: absolute;
+  top: 34px;
   left: 16px;
   right: 16px;
-  bottom: 12px;
-  z-index: 2;
+  z-index: 3;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
+  gap: 12px;
   pointer-events: none;
 }
 
-.stage-foot__status {
-  padding: 4px 9px;
+/* 全屏时没有页面级返回按钮，顶部工具条可以贴近边缘。 */
+.detail-stage:fullscreen .stage-top,
+.detail-stage.is-theater .stage-top {
+  top: 16px;
+  left: 20px;
+  right: 20px;
+}
+
+.stage-status {
+  padding: 5px 10px;
   border-radius: 999px;
   background: rgba(10, 10, 14, 0.6);
   border: 1px solid rgba(255, 255, 255, 0.12);
@@ -426,9 +554,68 @@ onMounted(() => {
   backdrop-filter: blur(8px);
 }
 
-.stage-foot__status.is-ready {
+.stage-status.is-ready {
   border-color: rgba(37, 244, 238, 0.24);
   color: #b8fffd;
+}
+
+.stage-fs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  background: rgba(8, 8, 13, 0.68);
+  color: rgba(255, 255, 255, 0.86);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+  pointer-events: auto;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transition:
+    background 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+.stage-fs:hover {
+  background: rgba(22, 22, 30, 0.88);
+  color: #fff;
+}
+
+.stage-fs.is-active {
+  border-color: rgba(37, 244, 238, 0.38);
+  background: rgba(8, 24, 26, 0.76);
+  color: #b8fffd;
+}
+
+/* 原生全屏：让舞台占满屏幕，保留自定义退出按钮。 */
+.detail-stage:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  border: 0;
+  border-radius: 0;
+  background: #000;
+}
+
+.detail-stage:fullscreen::backdrop {
+  background: #000;
+}
+
+/* 浏览器不支持或挂起 Fullscreen API 时的页面内全屏回退。 */
+.detail-stage.is-theater {
+  position: fixed;
+  inset: 0;
+  z-index: 220;
+  width: 100vw;
+  height: 100dvh;
+  border: 0;
+  border-radius: 0;
+  background: #000;
 }
 
 .detail-side {
@@ -605,6 +792,9 @@ onMounted(() => {
   .detail-stage {
     height: 58dvh;
   }
+  .stage-top {
+    top: 12px;
+  }
   .detail-side {
     min-height: 540px;
   }
@@ -616,6 +806,19 @@ onMounted(() => {
 @media (max-width: 560px) {
   .detail-stage {
     height: 48dvh;
+  }
+  .stage-top {
+    top: 10px;
+    left: 12px;
+    right: 12px;
+  }
+  .stage-fs {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+  .stage-fs span {
+    display: none;
   }
   .detail-info {
     padding: 16px;
