@@ -10,6 +10,8 @@ export const useAuthStore = defineStore('auth', () => {
   const user = ref<User | null>(stored?.user ?? null)
   const loading = ref(false)
   const bootstrapped = ref(false)
+  const autoLoginSuppressed = ref(false)
+  let bootstrapPromise: Promise<void> | null = null
 
   const isAuthenticated = () => Boolean(token.value)
 
@@ -56,10 +58,39 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  // 演示环境自动登录：只有显式配置 VITE_DEMO_AUTO_LOGIN=true 才生效。
+  // 路由守卫会等待它完成，避免直接打开 /me 时先被重定向到登录页。
+  async function bootstrap(): Promise<void> {
+    if (bootstrapped.value) return
+    if (bootstrapPromise) return bootstrapPromise
+
+    bootstrapPromise = (async () => {
+      try {
+        if (token.value) {
+          await fetchMe()
+        } else if (!autoLoginSuppressed.value && import.meta.env.VITE_DEMO_AUTO_LOGIN === 'true') {
+          try {
+            await login(
+              import.meta.env.VITE_DEMO_USERNAME || 'demo',
+              import.meta.env.VITE_DEMO_PASSWORD || 'Demo123456',
+            )
+          } catch {
+            // 演示账号不可用时保持未登录，页面仍可展示登录入口。
+          }
+        }
+      } finally {
+        bootstrapped.value = true
+        bootstrapPromise = null
+      }
+    })()
+    return bootstrapPromise
+  }
+
   function logout(): void {
     token.value = ''
     user.value = null
-    bootstrapped.value = false
+    autoLoginSuppressed.value = true
+    bootstrapped.value = true
     clearAuth()
   }
 
@@ -72,6 +103,7 @@ export const useAuthStore = defineStore('auth', () => {
     login,
     registerAndLogin,
     fetchMe,
+    bootstrap,
     logout,
   }
 })

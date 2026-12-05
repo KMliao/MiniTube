@@ -28,6 +28,8 @@ npm run dev
 
 默认假设后端通过 Compose + NGINX 运行在 `http://localhost:8080`；如果直接 `go run ./cmd/api`，把 `VITE_API_TARGET` 改成 `http://localhost:8081`。若后端未启动，首页会显示明确的错误态；登录/注册页、用户主页和 404 页仍可正常查看。
 
+演示环境默认开启自动登录：没有本地 token 时会用 `VITE_DEMO_USERNAME` / `VITE_DEMO_PASSWORD` 登录 `demo` 账号。生产构建请把 `VITE_DEMO_AUTO_LOGIN` 设为 `false`。
+
 生产构建：
 
 ```bash
@@ -39,11 +41,13 @@ npm run preview   # 本地预览 dist
 
 当前本地演示数据通过真实 API 写入 SeaweedFS、MySQL 和统计读模型：
 
-- 6 个账号：`demo`、`alice`、`bob`、`carol`、`dave`、`eve`，密码统一为 `Demo123456`。
-- 12 个小视频 + 2 个大视频已完成分片上传、转码和封面生成；另保留 1 个大视频上传任务用于续传测试。
+- 8 个账号：`demo`、`linxia`、`muzi`、`awei`、`xiaoyu`、`chenchen`、`nannan`、`haitao`，密码统一为 `Demo123456`。
+- 20 个小视频 + 3 个大视频已完成分片上传、转码和封面生成；另保留 1 个大视频上传任务用于续传测试。
+- 视频带有真实标题、简介和评论；发布时间分布在最近一个月，方便演示实时/日榜/周榜。
 - 点赞、收藏、评论、关注由多个账号互相产生；浏览量写入 `video_stats` / `video_daily_stats`。
 - 大视频覆盖：正常分片上传、ListParts 续传、缺片 Complete 409、幂等 Complete。
 - 测试素材包含 H.264 MP4；前端使用 `object-fit: contain`，在竖屏 Feed 里可能上下留黑。
+- 演示环境默认自动登录 `demo`，该账号有作品、收藏、关注和互动记录。
 
 本地重新生成数据可以参考 `backend/scripts/seed_demo.go`（`scripts/` 默认被根目录 `.gitignore` 忽略，只保留在本地）。
 

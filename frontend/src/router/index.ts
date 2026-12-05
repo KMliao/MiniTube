@@ -67,8 +67,10 @@ const router = createRouter({
   ],
 })
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const auth = useAuthStore()
+  // 演示环境自动登录需要在鉴权重定向之前完成。
+  await auth.bootstrap()
 
   if (to.meta.requiresAuth && !auth.isAuthenticated()) {
     return {

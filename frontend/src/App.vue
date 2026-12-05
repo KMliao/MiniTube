@@ -35,9 +35,8 @@ watch(
 
 onMounted(async () => {
   window.addEventListener('minitube:auth-expired', onAuthExpired)
-  if (auth.token) {
-    await auth.fetchMe()
-  }
+  // 有本地 token 时刷新用户；演示环境没有 token 时自动登录 demo。
+  await auth.bootstrap()
 })
 
 onBeforeUnmount(() => {
