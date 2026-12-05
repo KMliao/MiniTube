@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronDown, LogOut, Upload, UserRound } from '@lucide/vue'
+import { ChevronDown, ListTodo, LogOut, Upload, UserRound } from '@lucide/vue'
 import Avatar from '@/components/Avatar.vue'
 import HomeTabs from '@/components/HomeTabs.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -18,6 +18,7 @@ const menuRoot = ref<HTMLElement | null>(null)
 
 const isHome = computed(() => route.name === 'home')
 const onUploadPage = computed(() => route.name === 'upload')
+const onTasksPage = computed(() => route.name === 'tasks')
 
 function closeMenu(): void {
   menuOpen.value = false
@@ -47,6 +48,15 @@ function goUpload(): void {
     return
   }
   void router.push('/upload')
+}
+
+function goTasks(): void {
+  closeMenu()
+  if (!auth.isAuthenticated()) {
+    ui.requireLogin('登录后查看上传任务')
+    return
+  }
+  void router.push('/tasks')
 }
 
 function logout(): void {
@@ -86,6 +96,16 @@ watch(
 
       <div class="app-header__right">
         <button
+          v-if="auth.isAuthenticated()"
+          type="button"
+          class="header-action"
+          :class="{ 'is-active': onTasksPage }"
+          @click="goTasks"
+        >
+          <ListTodo :size="18" :stroke-width="2.1" />
+          <span>任务</span>
+        </button>
+        <button
           type="button"
           class="header-action"
           :class="{ 'is-active': onUploadPage }"
@@ -115,6 +135,10 @@ watch(
               <button type="button" class="user-menu__item" @click="goProfile">
                 <UserRound :size="16" />
                 我的主页
+              </button>
+              <button type="button" class="user-menu__item" @click="goTasks">
+                <ListTodo :size="16" />
+                上传任务
               </button>
               <button type="button" class="user-menu__item" @click="goUpload">
                 <Upload :size="16" />
