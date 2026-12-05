@@ -5,7 +5,7 @@ bin/
 *.out
 
 # local config / secrets
-configs/config.yaml
+backend/configs/config.yaml
 .env
 .env.*
 !.env.example
@@ -33,4 +33,9 @@ build/
 
 # learning docs
 docs/
+
+# frontend build output
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
 
