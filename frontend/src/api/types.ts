@@ -45,10 +45,15 @@ export interface ReadyVideosResponse {
 export interface FeedVideo extends VideoLite {
   /** 匿名访问时省略；登录后明确返回 true/false。 */
   liked_by_me?: boolean
+  favorited_by_me?: boolean
   like_count: number
+  favorite_count: number
   comment_count: number
   view_count: number
 }
+
+/** 热榜产品类型：实时、自然日、自然周。 */
+export type HotBoard = 'realtime' | 'daily' | 'weekly'
 
 export interface HotItem {
   video: FeedVideo
@@ -63,6 +68,9 @@ export interface RecommendItem {
 
 export interface HotFeedResponse {
   feed: HotItem[]
+  board: HotBoard | string
+  window_start: string
+  window_end: string
 }
 
 export interface FollowingFeedResponse {
@@ -93,6 +101,11 @@ export interface CommentPage {
 export interface LikeResult {
   liked: boolean
   like_count: number
+}
+
+export interface FavoriteResult {
+  favorited: boolean
+  favorite_count: number
 }
 
 export interface UploadPart {

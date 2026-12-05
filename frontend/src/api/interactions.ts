@@ -1,5 +1,5 @@
 import { api } from '@/api/client'
-import type { CommentPage, LikeResult } from '@/api/types'
+import type { CommentPage, FavoriteResult, LikeResult } from '@/api/types'
 
 export function likeVideo(videoId: number): Promise<LikeResult> {
   return api<LikeResult>(`/videos/${videoId}/like`, { method: 'POST' })
@@ -7,6 +7,14 @@ export function likeVideo(videoId: number): Promise<LikeResult> {
 
 export function unlikeVideo(videoId: number): Promise<LikeResult> {
   return api<LikeResult>(`/videos/${videoId}/like`, { method: 'DELETE' })
+}
+
+export function favoriteVideo(videoId: number): Promise<FavoriteResult> {
+  return api<FavoriteResult>(`/videos/${videoId}/favorite`, { method: 'POST' })
+}
+
+export function unfavoriteVideo(videoId: number): Promise<FavoriteResult> {
+  return api<FavoriteResult>(`/videos/${videoId}/favorite`, { method: 'DELETE' })
 }
 
 export function listComments(

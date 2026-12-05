@@ -4,9 +4,10 @@ import { useRouter } from 'vue-router'
 import { CalendarDays, LoaderCircle, LogOut, Upload } from '@lucide/vue'
 import Avatar from '@/components/Avatar.vue'
 import VideoGrid from '@/components/VideoGrid.vue'
+import { favoritesFeed } from '@/api/feed'
 import { listFollowingUsers } from '@/api/users'
 import { listMyReadyVideos } from '@/api/videos'
-import type { PublicUserProfile, VideoLite } from '@/api/types'
+import type { FeedVideo, PublicUserProfile, VideoLite } from '@/api/types'
 import { formatDate } from '@/lib/format'
 import { cacheUserProfiles } from '@/lib/userProfile'
 import { useAuthStore } from '@/stores/auth'
@@ -17,13 +18,18 @@ const auth = useAuthStore()
 const interactions = useInteractionStore()
 const router = useRouter()
 
-const tab = ref<'works' | 'following'>('works')
+const tab = ref<'works' | 'favorites' | 'following'>('works')
 const mine = ref<VideoLite[]>([])
+const favorites = ref<FeedVideo[]>([])
 const followingUsers = ref<PublicUserProfile[]>([])
 const loadingMine = ref(false)
+const loadingFavorites = ref(false)
 const loadingFollowing = ref(false)
 const error = ref('')
+const favoritesError = ref('')
 const followingError = ref('')
+const favoritesCursor = ref(0)
+const favoritesHasMore = ref(false)
 
 const me = computed(() => auth.user)
 
@@ -40,6 +46,44 @@ async function loadMine(): Promise<void> {
   } finally {
     loadingMine.value = false
   }
+}
+
+let favoritesRequest: AbortController | null = null
+
+async function loadFavorites(reset = true): Promise<void> {
+  if (!me.value || loadingFavorites.value) return
+  favoritesRequest?.abort()
+  const controller = new AbortController()
+  favoritesRequest = controller
+  loadingFavorites.value = true
+  favoritesError.value = ''
+  try {
+    const cursor = reset ? 0 : favoritesCursor.value
+    const response = await favoritesFeed(cursor, 12, controller.signal)
+    if (controller.signal.aborted) return
+    const incoming = response.feed ?? []
+    favorites.value = reset ? incoming : dedupeFeedVideos([...favorites.value, ...incoming])
+    favoritesCursor.value = response.next_cursor
+    favoritesHasMore.value = response.has_more
+  } catch (err) {
+    if (!controller.signal.aborted) {
+      favoritesError.value = err instanceof Error ? err.message : '收藏列表加载失败'
+    }
+  } finally {
+    if (favoritesRequest === controller) {
+      favoritesRequest = null
+      loadingFavorites.value = false
+    }
+  }
+}
+
+function dedupeFeedVideos(items: FeedVideo[]): FeedVideo[] {
+  const seen = new Set<number>()
+  return items.filter((video) => {
+    if (seen.has(video.id)) return false
+    seen.add(video.id)
+    return true
+  })
 }
 
 let followingRequest: AbortController | null = null
@@ -72,6 +116,7 @@ async function loadFollowing(): Promise<void> {
 
 function refreshActiveTab(): void {
   if (tab.value === 'works') void loadMine()
+  else if (tab.value === 'favorites') void loadFavorites(true)
   else void loadFollowing()
 }
 
@@ -84,19 +129,26 @@ function logout(): void {
 watch(me, (value) => {
   if (value) {
     void loadMine()
+    void loadFavorites(true)
     void loadFollowing()
   } else {
+    favoritesRequest?.abort()
     followingRequest?.abort()
+    favorites.value = []
     followingUsers.value = []
   }
 })
 
 onMounted(() => {
   void loadMine()
+  void loadFavorites(true)
   void loadFollowing()
 })
 
-onBeforeUnmount(() => followingRequest?.abort())
+onBeforeUnmount(() => {
+  favoritesRequest?.abort()
+  followingRequest?.abort()
+})
 </script>
 
 <template>
@@ -145,6 +197,10 @@ onBeforeUnmount(() => followingRequest?.abort())
             <span>作品</span>
           </div>
           <div class="stat-card">
+            <strong>{{ favorites.length }}</strong>
+            <span>收藏</span>
+          </div>
+          <div class="stat-card">
             <strong>{{ followingUsers.length }}</strong>
             <span>关注</span>
           </div>
@@ -163,6 +219,15 @@ onBeforeUnmount(() => followingRequest?.abort())
           <button
             type="button"
             class="profile-tabs__item"
+            :class="{ 'is-active': tab === 'favorites' }"
+            @click="tab = 'favorites'; loadFavorites(true)"
+          >
+            收藏
+            <span>{{ favorites.length }}</span>
+          </button>
+          <button
+            type="button"
+            class="profile-tabs__item"
             :class="{ 'is-active': tab === 'following' }"
             @click="tab = 'following'"
           >
@@ -170,7 +235,11 @@ onBeforeUnmount(() => followingRequest?.abort())
             <span>{{ followingUsers.length }}</span>
           </button>
           <button type="button" class="profile-tabs__refresh" @click="refreshActiveTab">
-            <LoaderCircle v-if="loadingMine || loadingFollowing" class="spin" :size="14" />
+            <LoaderCircle
+              v-if="loadingMine || loadingFavorites || loadingFollowing"
+              class="spin"
+              :size="14"
+            />
             <span v-else>刷新</span>
           </button>
         </div>
@@ -186,6 +255,29 @@ onBeforeUnmount(() => followingRequest?.abort())
             empty-title="还没有公开作品"
             empty-text="上传第一条视频，准备完成后就会出现在这里。"
           />
+        </template>
+
+        <template v-else-if="tab === 'favorites'">
+          <div v-if="favoritesError" class="profile-error">
+            <span>{{ favoritesError }}</span>
+            <button type="button" class="ghost-btn" @click="loadFavorites(true)">重试</button>
+          </div>
+          <VideoGrid
+            :videos="favorites"
+            :loading="loadingFavorites && favorites.length === 0"
+            empty-title="还没有收藏视频"
+            empty-text="在视频右侧点击收藏按钮，之后可以从这里快速找到。"
+          />
+          <div v-if="favoritesHasMore" class="profile-load-more">
+            <button
+              type="button"
+              class="ghost-btn"
+              :disabled="loadingFavorites"
+              @click="loadFavorites(false)"
+            >
+              {{ loadingFavorites ? '加载中…' : '加载更多收藏' }}
+            </button>
+          </div>
         </template>
 
         <template v-else>
@@ -310,7 +402,7 @@ onBeforeUnmount(() => followingRequest?.abort())
 
 .stats-row {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
   gap: 10px;
   margin-top: 14px;
 }
@@ -427,6 +519,12 @@ onBeforeUnmount(() => followingRequest?.abort())
   background: rgba(255, 255, 255, 0.06);
 }
 
+.profile-load-more {
+  display: flex;
+  justify-content: center;
+  padding: 18px 0 4px;
+}
+
 .profile-error {
   display: flex;
   align-items: center;
@@ -525,7 +623,7 @@ onBeforeUnmount(() => followingRequest?.abort())
     padding: 22px 18px;
   }
   .stats-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .profile-hero__actions .ghost-btn,
   .profile-hero__actions .primary-btn {

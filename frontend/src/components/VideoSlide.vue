@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  Bookmark,
   Check,
   Ellipsis,
   Eye,
@@ -63,6 +64,11 @@ const liked = computed(() => interactions.isLiked(props.video.id))
 const likePending = computed(() => interactions.isLiking(props.video.id))
 const likeCount = computed(
   () => interactions.likeCountOf(props.video.id) ?? props.video.like_count,
+)
+const favorited = computed(() => interactions.isFavorited(props.video.id))
+const favoritePending = computed(() => interactions.isFavoriting(props.video.id))
+const favoriteCount = computed(
+  () => interactions.favoriteCountOf(props.video.id) ?? props.video.favorite_count,
 )
 const commentCount = computed(
   () => interactions.commentCountOf(props.video.id) ?? props.video.comment_count,
@@ -172,6 +178,24 @@ async function handleLike(): Promise<void> {
       return
     }
     toast(error instanceof Error ? error.message : '点赞失败，请稍后再试', 'error')
+  }
+}
+
+async function handleFavorite(): Promise<void> {
+  if (!auth.isAuthenticated()) {
+    ui.requireLogin('登录后就可以收藏视频')
+    return
+  }
+  if (favoritePending.value) return
+  try {
+    const result = await interactions.toggleFavorite(props.video.id)
+    toast(result === 'favorited' ? '已收藏，可在个人主页查看' : '已取消收藏', 'success')
+  } catch (error) {
+    if (interactions.isAuthError(error)) {
+      ui.requireLogin('登录状态已失效，请重新登录')
+      return
+    }
+    toast(error instanceof Error ? error.message : '收藏失败，请稍后再试', 'error')
   }
 }
 
@@ -327,6 +351,21 @@ onBeforeUnmount(() => {
             <Heart :size="25" :stroke-width="2" :fill="liked ? 'currentColor' : 'none'" />
           </span>
           <span class="rail-action__label">{{ formatCount(likeCount) }}</span>
+        </button>
+
+        <button
+          type="button"
+          class="rail-action"
+          :class="{ 'is-favorited': favorited }"
+          :disabled="favoritePending"
+          :aria-label="favorited ? '取消收藏' : '收藏'"
+          :title="favorited ? '取消收藏' : '收藏'"
+          @click="handleFavorite"
+        >
+          <span class="rail-action__disc">
+            <Bookmark :size="24" :stroke-width="2" :fill="favorited ? 'currentColor' : 'none'" />
+          </span>
+          <span class="rail-action__label">{{ formatCount(favoriteCount) }}</span>
         </button>
 
         <button type="button" class="rail-action" @click="openComments">
@@ -709,6 +748,21 @@ onBeforeUnmount(() => {
   background: rgba(254, 44, 85, 0.14);
   border-color: rgba(254, 44, 85, 0.34);
   box-shadow: 0 0 24px rgba(254, 44, 85, 0.24);
+}
+
+.rail-action.is-favorited {
+  color: #ffd166;
+}
+
+.rail-action.is-favorited .rail-action__disc {
+  background: rgba(255, 209, 102, 0.14);
+  border-color: rgba(255, 209, 102, 0.34);
+  box-shadow: 0 0 24px rgba(255, 209, 102, 0.22);
+}
+
+.rail-action:disabled {
+  opacity: 0.65;
+  cursor: wait;
 }
 
 .rail-action__label {

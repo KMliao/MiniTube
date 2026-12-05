@@ -14,7 +14,6 @@ import {
   X,
 } from '@lucide/vue'
 import {
-  abortUpload as apiAbortUpload,
   completeUpload,
   createUpload,
   getVideo,
@@ -170,6 +169,14 @@ const resumeMatches = computed(() => {
 
 function stripExtension(name: string): string {
   return name.replace(/\.[^.]+$/, '').slice(0, 128)
+}
+
+async function sha256File(target: File): Promise<string> {
+  const buffer = await target.arrayBuffer()
+  const digest = await crypto.subtle.digest('SHA-256', buffer)
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
 }
 
 function addLog(text: string, kind: 'info' | 'ok' | 'warn' = 'info'): void {
@@ -609,14 +616,26 @@ async function startUpload(): Promise<void> {
     }
 
     if (task && task.chunkSize !== chunkBytes) {
-      await apiAbortUpload(task.videoId)
+      // 后端已移除 abort 接口，这里只清理本地续传任务，未完成对象由存储生命周期处理。
       clearSavedTask()
       task = null
       notice.value = '上传设置已更新，本次将从头开始上传。'
     }
 
     if (!task) {
-      const created = await createUpload(title.value.trim(), description.value.trim())
+      let fileHash = ''
+      try {
+        addLog('正在计算文件指纹，用于服务端断点续传校验', 'info')
+        fileHash = await sha256File(target)
+      } catch {
+        addLog('文件指纹计算失败，本次按旧模式上传', 'warn')
+      }
+      const created = await createUpload(
+        title.value.trim(),
+        description.value.trim(),
+        fileHash ? target.size : undefined,
+        fileHash || undefined,
+      )
       task = {
         videoId: created.id,
         fileName: target.name,
@@ -695,7 +714,7 @@ async function abortCurrent(): Promise<void> {
 
   if (targetId) {
     try {
-      const latest = await apiAbortUpload(targetId)
+      const latest = await getVideo(targetId)
       if (await applyLatestVideo(latest, 'Abort 返回')) return
     } catch (err) {
       // Complete 已先一步成功时 Abort 会返回 409；以服务端当前状态为准，不能误显示成已取消。
@@ -722,7 +741,7 @@ async function discardSavedTask(): Promise<void> {
   const task = savedTask.value
   if (!task) return
   try {
-    const latest = await apiAbortUpload(task.videoId)
+    const latest = await getVideo(task.videoId)
     if (await applyLatestVideo(latest, '放弃任务')) return
     toast('已清理未完成任务', 'success')
   } catch {

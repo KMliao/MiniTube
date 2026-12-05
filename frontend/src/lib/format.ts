@@ -63,6 +63,7 @@ export function statusLabel(status: string): string {
 export const REASON_LABEL: Record<string, string> = {
   followed_author: '已关注作者',
   liked_author: '赞过作者',
+  favorited_author: '收藏过作者',
   commented_author: '评论过作者',
   engagement: '互动较多',
   fresh_content: '新鲜内容',

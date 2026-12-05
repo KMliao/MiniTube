@@ -46,11 +46,19 @@ export function listMyReadyVideos(): Promise<ReadyVideosResponse> {
   return api<ReadyVideosResponse>('/videos/mine/ready')
 }
 
-export function createUpload(title: string, description: string): Promise<VideoLite> {
-  return api<VideoLite>('/videos/upload', {
-    method: 'POST',
-    body: { title, description },
-  })
+export function createUpload(
+  title: string,
+  description: string,
+  fileSize?: number,
+  fileSha256?: string,
+): Promise<VideoLite> {
+  const body: Record<string, unknown> = { title, description }
+  // 两个字段必须成对提供；缺失时后端保留旧客户端的上传行为。
+  if (fileSize && fileSha256) {
+    body.file_size = fileSize
+    body.file_sha256 = fileSha256
+  }
+  return api<VideoLite>('/videos/upload', { method: 'POST', body })
 }
 
 export function updateVideo(
@@ -58,10 +66,6 @@ export function updateVideo(
   patch: { title?: string; description?: string },
 ): Promise<VideoLite> {
   return api<VideoLite>(`/videos/${id}`, { method: 'PATCH', body: patch })
-}
-
-export function deleteVideo(id: number): Promise<void> {
-  return api<void>(`/videos/${id}`, { method: 'DELETE' })
 }
 
 export function signPartUrls(videoId: number, partNumbers: number[]): Promise<UploadPartsResponse> {
@@ -80,8 +84,4 @@ export function completeUpload(videoId: number, partNumbers: number[]): Promise<
     method: 'POST',
     body: { part_numbers: partNumbers },
   })
-}
-
-export function abortUpload(videoId: number): Promise<VideoLite> {
-  return api<VideoLite>(`/videos/${videoId}/upload/abort`, { method: 'POST' })
 }

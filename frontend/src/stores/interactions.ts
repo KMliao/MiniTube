@@ -1,11 +1,19 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
-import { followUser, likeVideo, unfollowUser, unlikeVideo } from '@/api/interactions'
+import {
+  favoriteVideo,
+  followUser,
+  likeVideo,
+  unfavoriteVideo,
+  unfollowUser,
+  unlikeVideo,
+} from '@/api/interactions'
 import { ApiError } from '@/api/client'
 import type { FeedVideo } from '@/api/types'
 
 interface PersistedInteractions {
   liked: number[]
+  favorited: number[]
   following: number[]
 }
 
@@ -16,56 +24,70 @@ function storageKey(userId: number): string {
 function readPersisted(userId: number): PersistedInteractions {
   try {
     const raw = localStorage.getItem(storageKey(userId))
-    if (!raw) return { liked: [], following: [] }
+    if (!raw) return { liked: [], favorited: [], following: [] }
     const parsed = JSON.parse(raw) as Partial<PersistedInteractions>
     return {
       liked: Array.isArray(parsed.liked) ? parsed.liked.filter((id): id is number => typeof id === 'number') : [],
+      favorited: Array.isArray(parsed.favorited)
+        ? parsed.favorited.filter((id): id is number => typeof id === 'number')
+        : [],
       following: Array.isArray(parsed.following)
         ? parsed.following.filter((id): id is number => typeof id === 'number')
         : [],
     }
   } catch {
-    return { liked: [], following: [] }
+    return { liked: [], favorited: [], following: [] }
   }
 }
 
 /**
- * 点赞/关注状态。
+ * 点赞/收藏/关注状态。
  *
- * Feed 会返回 liked_by_me / like_count / comment_count / view_count，
+ * Feed 会返回 liked_by_me / favorited_by_me / 各类计数，
  * 关注列表接口也会同步当前用户的关注对象。这里保留 localStorage，
  * 作为页面加载前和请求失败时的即时状态来源。
  */
 export const useInteractionStore = defineStore('interactions', () => {
   const userId = ref<number | null>(null)
   const liked = ref<number[]>([])
+  const favorited = ref<number[]>([])
   const following = ref<number[]>([])
   const likeCounts = ref<Record<number, number>>({})
+  const favoriteCounts = ref<Record<number, number>>({})
   const commentCounts = ref<Record<number, number>>({})
   const viewCounts = ref<Record<number, number>>({})
   const pendingLikes = ref<number[]>([])
+  const pendingFavorites = ref<number[]>([])
   const pendingFollows = ref<number[]>([])
 
   function persist(): void {
     if (!userId.value) return
     localStorage.setItem(
       storageKey(userId.value),
-      JSON.stringify({ liked: liked.value, following: following.value } satisfies PersistedInteractions),
+      JSON.stringify({
+        liked: liked.value,
+        favorited: favorited.value,
+        following: following.value,
+      } satisfies PersistedInteractions),
     )
   }
 
   function loadForUser(id: number | null): void {
     userId.value = id
     likeCounts.value = {}
+    favoriteCounts.value = {}
     pendingLikes.value = []
+    pendingFavorites.value = []
     pendingFollows.value = []
     if (!id) {
       liked.value = []
+      favorited.value = []
       following.value = []
       return
     }
     const persisted = readPersisted(id)
     liked.value = persisted.liked
+    favorited.value = persisted.favorited
     following.value = persisted.following
   }
 
@@ -96,12 +118,70 @@ export const useInteractionStore = defineStore('interactions', () => {
     }
   }
 
-  /** 用 Feed 返回的权威字段初始化点赞状态与互动统计。 */
+  function isFavorited(videoId: number): boolean {
+    return favorited.value.includes(videoId)
+  }
+
+  function isFavoriting(videoId: number): boolean {
+    return pendingFavorites.value.includes(videoId)
+  }
+
+  function favoriteCountOf(videoId: number): number | undefined {
+    return favoriteCounts.value[videoId]
+  }
+
+  function setFavoriteCount(videoId: number, count: number): void {
+    favoriteCounts.value = { ...favoriteCounts.value, [videoId]: count }
+  }
+
+  function setFavorited(videoId: number, value: boolean): void {
+    if (value && !favorited.value.includes(videoId)) {
+      favorited.value = [...favorited.value, videoId]
+    } else if (!value) {
+      favorited.value = favorited.value.filter((id) => id !== videoId)
+    }
+    persist()
+  }
+
+  async function toggleFavorite(videoId: number): Promise<'favorited' | 'unfavorited'> {
+    if (pendingFavorites.value.includes(videoId)) {
+      return isFavorited(videoId) ? 'favorited' : 'unfavorited'
+    }
+    const wasFavorited = isFavorited(videoId)
+    const previousCount = favoriteCounts.value[videoId]
+
+    pendingFavorites.value = [...pendingFavorites.value, videoId]
+    setFavorited(videoId, !wasFavorited)
+    if (previousCount !== undefined) {
+      setFavoriteCount(videoId, Math.max(0, previousCount + (wasFavorited ? -1 : 1)))
+    }
+
+    try {
+      const result = wasFavorited ? await unfavoriteVideo(videoId) : await favoriteVideo(videoId)
+      setFavorited(videoId, result.favorited)
+      setFavoriteCount(videoId, result.favorite_count)
+      return result.favorited ? 'favorited' : 'unfavorited'
+    } catch (error) {
+      setFavorited(videoId, wasFavorited)
+      if (previousCount !== undefined) setFavoriteCount(videoId, previousCount)
+      throw error
+    } finally {
+      pendingFavorites.value = pendingFavorites.value.filter((id) => id !== videoId)
+    }
+  }
+
+  /** 用 Feed 返回的权威字段初始化点赞/收藏状态与互动统计。 */
   function hydrateFromFeed(video: FeedVideo): void {
     if (video.liked_by_me !== undefined) {
       setLiked(video.id, video.liked_by_me)
     }
+    if (video.favorited_by_me !== undefined) {
+      setFavorited(video.id, video.favorited_by_me)
+    }
     hydrateLikeCount(video.id, video.like_count)
+    if (typeof video.favorite_count === 'number' && !pendingFavorites.value.includes(video.id)) {
+      setFavoriteCount(video.id, video.favorite_count)
+    }
     commentCounts.value = { ...commentCounts.value, [video.id]: video.comment_count }
     viewCounts.value = { ...viewCounts.value, [video.id]: video.view_count }
   }
@@ -216,11 +296,14 @@ export const useInteractionStore = defineStore('interactions', () => {
   return {
     userId,
     liked,
+    favorited,
     following,
     likeCounts,
+    favoriteCounts,
     commentCounts,
     viewCounts,
     pendingLikes,
+    pendingFavorites,
     pendingFollows,
     loadForUser,
     reset,
@@ -228,12 +311,17 @@ export const useInteractionStore = defineStore('interactions', () => {
     isLiking,
     likeCountOf,
     hydrateLikeCount,
+    isFavorited,
+    isFavoriting,
+    favoriteCountOf,
+    setFavoriteCount,
     hydrateFromFeed,
     commentCountOf,
     viewCountOf,
     noteCommentAdded,
     setLikeCount,
     toggleLike,
+    toggleFavorite,
     isFollowing,
     isFollowPending,
     hydrateFollowing,

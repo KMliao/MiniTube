@@ -26,7 +26,7 @@ npm run dev
 # http://localhost:5173
 ```
 
-默认假设后端 API 在 `http://localhost:8081` 运行。若后端未启动，首页会显示明确的错误态；登录/注册页、用户主页和 404 页仍可正常查看。
+默认假设后端通过 Compose + NGINX 运行在 `http://localhost:8080`；如果直接 `go run ./cmd/api`，把 `VITE_API_TARGET` 改成 `http://localhost:8081`。若后端未启动，首页会显示明确的错误态；登录/注册页、用户主页和 404 页仍可正常查看。
 
 生产构建：
 
@@ -37,29 +37,22 @@ npm run preview   # 本地预览 dist
 
 ## 演示数据
 
-仓库不包含数据库种子文件；当前本地演示库使用 `backend/testassets/videos` 里的 100 条测试视频重建：
+当前本地演示数据通过真实 API 写入 SeaweedFS、MySQL 和统计读模型：
 
-| 项目 | 数量 |
-| --- | --- |
-| 账号 | 621（20 位创作者 + 600 位观众 + `demo`） |
-| 视频 | 100（每位创作者 5 条，全部 `ready`） |
-| 点赞 | 16,794 |
-| 评论 | 2,555（单条视频内不重复，含定制评论） |
-| 关注 | 2,743 |
-| 浏览量 | 2,231,691（Redis `videos:views`） |
-| 热榜 | 50 条（Redis `feed:hot`） |
+- 6 个账号：`demo`、`alice`、`bob`、`carol`、`dave`、`eve`，密码统一为 `Demo123456`。
+- 12 个小视频 + 2 个大视频已完成分片上传、转码和封面生成；另保留 1 个大视频上传任务用于续传测试。
+- 点赞、收藏、评论、关注由多个账号互相产生；浏览量写入 `video_stats` / `video_daily_stats`。
+- 大视频覆盖：正常分片上传、ListParts 续传、缺片 Complete 409、幂等 Complete。
+- 测试素材包含 H.264 MP4；前端使用 `object-fit: contain`，在竖屏 Feed 里可能上下留黑。
 
-- 演示账号：`demo / Demo123456`，已关注 8 位创作者、点赞 14 条视频、发表 6 条评论。
-- 20 位创作者密码同为 `Demo123456`，例如 `linxia / Demo123456`。
-- 100 条视频都通过真实上传 API 分片写入 SeaweedFS，再由 worker 处理为 `ready`；点赞、评论、关注和浏览量随后写入 MySQL / Redis，不是前端 Mock。
-- 测试素材统一为 1280×720、约 10 秒、无音轨的 H.264 MP4。前端使用 `object-fit: contain`，在竖屏 Feed 里会上下留黑。
+本地重新生成数据可以参考 `backend/scripts/seed_demo.go`（`scripts/` 默认被根目录 `.gitignore` 忽略，只保留在本地）。
 
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `VITE_API_BASE` | `/api/v1` | 浏览器请求的 API 前缀 |
-| `VITE_API_TARGET` | `http://localhost:8081` | Vite 开发代理的 API 目标 |
+| `VITE_API_TARGET` | `http://localhost:8080` | Vite 开发代理的 API 目标（直连 `go run` 时改 8081） |
 | `VITE_STORAGE_TARGET` | `http://127.0.0.1:8333` | 对象存储 endpoint（SeaweedFS / MinIO），用于分片直传代理 |
 | `VITE_STORAGE_PROXY` | `true` | 分片 PUT 是否走 `/s3` 同源代理 |
 
@@ -77,35 +70,35 @@ npm run preview   # 本地预览 dist
 
 | 路由 | 页面 | 能力 |
 | --- | --- | --- |
-| `/` | 首页 Feed | 热榜（免登录）、推荐流、关注流；全屏 scroll-snap 竖滑；当前页自动播放；无限滚动 |
-| `/videos/:id` | 视频详情 | 播放、信息、评论、点赞/关注 |
-| `/upload` | 发布视频 | 创建上传任务、按 100 分片上限自动计算分片大小、并发分片 PUT、断点续传、complete、转码状态轮询 |
+| `/` | 首页 Feed | 实时/日榜/周榜、推荐流、关注流；全屏 scroll-snap 竖滑；当前页自动播放；无限滚动 |
+| `/videos/:id` | 视频详情 | 播放、信息、评论、点赞/收藏/关注 |
+| `/upload` | 发布视频 | 创建上传任务、按分片大小并发 PUT、断点续传、complete、转码状态轮询 |
 | `/login` | 登录 | JWT 登录，成功后写 localStorage 并回跳 |
 | `/register` | 注册 | 注册后自动登录 |
-| `/me` | 个人主页 | 当前用户信息、作品列表、关注的人、退出登录 |
+| `/me` | 个人主页 | 当前用户信息、作品列表、收藏列表、关注的人、退出登录 |
 | `/u/:id` | 用户主页 | `GET /users/:id` 公开资料、关注/取关、公开作品降级列表 |
 | `*` | 404 | NotFound |
 
 ### 交互细节
 
 - Feed 使用 `scroll-snap-type: y mandatory`，滚动时只让当前卡片播放，前后各预加载一个。
-- Feed 直接使用后端返回的 `liked_by_me`、`like_count`、`comment_count`、`view_count`；热榜允许匿名访问。
+- Feed 直接使用后端返回的 `liked_by_me`、`favorited_by_me`、`like_count`、`favorite_count`、`comment_count`、`view_count`；热榜允许匿名访问。
 - 双击视频点赞并播放心形动画；登录门禁通过全局弹窗拦截。
 - 评论抽屉支持分页加载、发送后插入列表顶部，并同步增加 Feed 快照里的评论数。
-- 点赞/关注使用乐观更新，失败自动回滚；401 会触发全局登录失效处理。
-- 上传分片大小取 `max(8MB, ceil(fileSize / 100 / MB) * MB)`，满足 `complete` 最多 100 个分片的限制；刷新页面后可恢复任务并跳过已上传分片。
-- Complete / Abort 均已幂等：接口返回 `ready` / `processing` / `failed` / `aborted` 时，上传页直接按服务端最新状态收尾，不再一律进入轮询或误显示“已取消”。
+- 点赞/收藏/关注使用乐观更新，失败自动回滚；401 会触发全局登录失效处理。
+- 上传分片大小取 `max(8MB, ceil(fileSize / 100 / MB) * MB)`；创建任务时同时提交 `file_size` 和 `file_sha256`，服务端 `mine/tasks` 可以返回 `can_resume`。
+- 刷新页面后可恢复本地任务并跳过已上传分片；取消上传只停止本地任务，不会调用已移除的服务端 abort 接口。
 
 ### 分片上传流程
 
-1. `POST /videos/upload` 创建 `uploading` 任务，返回 `video_id`。
-2. 前端按 `max(8MB, ceil(fileSize / 100 / MB) * MB)` 计算分片大小，保证分片数不超过 100。
+1. `POST /videos/upload` 创建 `uploading` 任务，提交标题、描述、文件大小和 SHA-256，返回 `video_id` 与 `part_size`。
+2. 前端按 `max(8MB, ceil(fileSize / 100 / MB) * MB)` 计算分片大小，保证分片数不超过 100；实际分片数还受后端 `part_size` 和 `complete` 分片校验约束。
 3. `POST /videos/:id/parts/urls` 按批获取预签名 URL；前端把绝对地址改写成同源 `/s3/...`，绕开对象存储 CORS。
 4. 以 3 个并发 worker 对缺失分片执行 `PUT`，每片最多重试 3 次。
 5. `GET /videos/:id/parts` 查询对象存储里已存在的分片；任务信息保存在 `localStorage`，刷新后可跳过已完成分片。
 6. 全部分片完成后 `POST /videos/:id/complete`，提交 `1..N` 的 `part_numbers`。该接口幂等，服务端最多等待 45 秒，并返回最新视频对象。
-7. 根据 Complete 返回的状态收尾：`ready` 直接成功，`processing` / `uploaded` 进入轮询，`failed` / `aborted` 显示终态；只有仍在处理中才每 3 秒轮询 `GET /videos/:id`，最长 10 分钟。
-8. 终止上传调用 `POST /videos/:id/upload/abort`；若 Complete 已成功，Abort 返回 409，前端读取服务端最新状态，避免误显示“已取消”。
+7. 根据 Complete 返回的状态收尾：`ready` 直接成功，`processing` / `uploaded` 进入轮询，`failed` 显示终态；只有仍在处理中才每 3 秒轮询任务接口，最长 10 分钟。
+8. 取消上传只停止本地上传并清理本地续传记录；服务端未完成任务会保留在任务列表中，可重新选择同一文件续传。
 
 > 后端按 IP 限制 120 次/分钟，且播放/封面 302 也计入额度。前端只为当前视频和前后各一条加载封面与视频源；批量操作或快速切 tab 仍可能触发 429，详见 [BACKEND_TODO.md](./BACKEND_TODO.md)。
 
@@ -134,14 +127,17 @@ npm run preview   # 本地预览 dist
 | POST | `/api/v1/videos/:id/parts/urls` | 获取分片预签名 URL |
 | GET | `/api/v1/videos/:id/parts` | 查询已上传分片 |
 | POST | `/api/v1/videos/:id/complete` | 完成上传 |
-| POST | `/api/v1/videos/:id/upload/abort` | 放弃上传 |
-| PATCH/DELETE | `/api/v1/videos/:id` | 修改/删除视频 |
+| PATCH | `/api/v1/videos/:id` | 修改视频信息 |
 | GET | `/api/v1/videos/:id/play` | 播放（302 到临时对象存储 URL） |
 | GET | `/api/v1/videos/:id/cover` | 封面（302） |
 | POST/DELETE | `/api/v1/videos/:id/like` | 点赞/取消点赞 |
+| POST/DELETE | `/api/v1/videos/:id/favorite` | 收藏/取消收藏 |
 | GET/POST | `/api/v1/videos/:id/comments` | 评论分页/发表评论 |
 | POST/DELETE | `/api/v1/users/:id/follow` | 关注/取关 |
-| GET | `/api/v1/feed/hot` | 热榜（可选登录，匿名可访问） |
+| GET | `/api/v1/feed/hot` | 实时热榜（最近 24 小时发布） |
+| GET | `/api/v1/feed/hot/daily` | 日榜（自然日） |
+| GET | `/api/v1/feed/hot/weekly` | 周榜（自然周） |
+| GET | `/api/v1/feed/favorites` | 收藏流（需登录） |
 | GET | `/api/v1/feed/following` | 关注流（需登录） |
 | GET | `/api/v1/feed/recommend` | 推荐流（需登录） |
 

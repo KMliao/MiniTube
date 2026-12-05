@@ -1,12 +1,22 @@
 import { api } from '@/api/client'
 import type {
   FollowingFeedResponse,
+  HotBoard,
   HotFeedResponse,
   RecommendFeedResponse,
 } from '@/api/types'
 
-export function hotFeed(signal?: AbortSignal): Promise<HotFeedResponse> {
-  return api<HotFeedResponse>('/feed/hot', { signal })
+const hotPaths: Record<HotBoard, string> = {
+  realtime: '/feed/hot',
+  daily: '/feed/hot/daily',
+  weekly: '/feed/hot/weekly',
+}
+
+export function hotFeed(
+  board: HotBoard = 'realtime',
+  signal?: AbortSignal,
+): Promise<HotFeedResponse> {
+  return api<HotFeedResponse>(hotPaths[board], { signal })
 }
 
 export function followingFeed(
@@ -17,6 +27,16 @@ export function followingFeed(
   const params = new URLSearchParams({ limit: String(limit) })
   if (cursor > 0) params.set('cursor', String(cursor))
   return api<FollowingFeedResponse>(`/feed/following?${params.toString()}`, { signal })
+}
+
+export function favoritesFeed(
+  cursor = 0,
+  limit = 20,
+  signal?: AbortSignal,
+): Promise<FollowingFeedResponse> {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (cursor > 0) params.set('cursor', String(cursor))
+  return api<FollowingFeedResponse>(`/feed/favorites?${params.toString()}`, { signal })
 }
 
 export function recommendFeed(

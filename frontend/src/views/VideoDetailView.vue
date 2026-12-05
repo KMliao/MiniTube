@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
+  Bookmark,
   Check,
   Heart,
   LoaderCircle,
@@ -46,6 +47,9 @@ const isSelf = computed(() => Boolean(video.value && auth.user?.id === video.val
 const playable = computed(() => Boolean(video.value && ['uploaded', 'processing', 'ready'].includes(video.value.status)))
 const liked = computed(() => (video.value ? interactions.isLiked(video.value.id) : false))
 const likeCount = computed(() => (video.value ? interactions.likeCountOf(video.value.id) : undefined))
+const favorited = computed(() => (video.value ? interactions.isFavorited(video.value.id) : false))
+const favoritePending = computed(() => (video.value ? interactions.isFavoriting(video.value.id) : false))
+const favoriteCount = computed(() => (video.value ? interactions.favoriteCountOf(video.value.id) : undefined))
 const commentCount = computed(() => (video.value ? interactions.commentCountOf(video.value.id) : undefined))
 const following = computed(() => (video.value ? interactions.isFollowing(video.value.user_id) : false))
 const followPending = computed(() => (video.value ? interactions.isFollowPending(video.value.user_id) : false))
@@ -86,6 +90,25 @@ async function handleLike(): Promise<void> {
       return
     }
     toast(err instanceof Error ? err.message : '点赞失败', 'error')
+  }
+}
+
+async function handleFavorite(): Promise<void> {
+  if (!video.value) return
+  if (!auth.isAuthenticated()) {
+    ui.requireLogin('登录后就可以收藏视频')
+    return
+  }
+  if (favoritePending.value) return
+  try {
+    const result = await interactions.toggleFavorite(video.value.id)
+    toast(result === 'favorited' ? '已收藏' : '已取消收藏', 'success')
+  } catch (err) {
+    if (interactions.isAuthError(err)) {
+      ui.requireLogin('登录状态已失效，请重新登录')
+      return
+    }
+    toast(err instanceof Error ? err.message : '收藏失败', 'error')
   }
 }
 
@@ -209,6 +232,16 @@ onMounted(() => {
             <button type="button" class="action-chip" :class="{ 'is-liked': liked }" @click="handleLike">
               <Heart :size="18" :fill="liked ? 'currentColor' : 'none'" />
               <span>{{ likeCount !== undefined ? formatCount(likeCount) : '点赞' }}</span>
+            </button>
+            <button
+              type="button"
+              class="action-chip"
+              :class="{ 'is-favorited': favorited }"
+              :disabled="favoritePending"
+              @click="handleFavorite"
+            >
+              <Bookmark :size="18" :fill="favorited ? 'currentColor' : 'none'" />
+              <span>{{ favoriteCount !== undefined ? formatCount(favoriteCount) : favorited ? '已收藏' : '收藏' }}</span>
             </button>
             <button type="button" class="action-chip" @click="commentsOpen = !commentsOpen">
               <MessageCircle :size="18" />
@@ -520,6 +553,17 @@ onMounted(() => {
   border-color: rgba(254, 44, 85, 0.32);
   background: rgba(254, 44, 85, 0.12);
   color: #ff7d94;
+}
+
+.action-chip.is-favorited {
+  border-color: rgba(255, 209, 102, 0.32);
+  background: rgba(255, 209, 102, 0.12);
+  color: #ffd166;
+}
+
+.action-chip:disabled {
+  opacity: 0.65;
+  cursor: wait;
 }
 
 .detail-comments {
