@@ -24,7 +24,6 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <Transition name="drawer">
       <div v-if="open && ui.commentsTarget" class="comments-layer">
-        <div class="comments-layer__scrim" @click="ui.closeComments()" />
         <aside class="comments-drawer" role="dialog" aria-label="评论">
           <header class="comments-drawer__head">
             <div class="comments-drawer__title">
@@ -60,27 +59,22 @@ onBeforeUnmount(() => {
   z-index: 80;
   display: flex;
   justify-content: flex-end;
-}
-
-.comments-layer__scrim {
-  position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.42);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
+  /* 左侧视频保持可交互；只有右侧评论抽屉接收指针事件。 */
+  pointer-events: none;
 }
 
 .comments-drawer {
   position: relative;
-  width: min(420px, 100vw);
+  width: 50vw;
   height: 100dvh;
   display: flex;
   flex-direction: column;
+  pointer-events: auto;
   background:
     linear-gradient(180deg, rgba(22, 22, 30, 0.98), rgba(10, 10, 15, 0.99)),
     #0d0d13;
   border-left: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: -30px 0 80px rgba(0, 0, 0, 0.45);
+  box-shadow: -24px 0 64px rgba(0, 0, 0, 0.32);
 }
 
 .comments-drawer__head {
@@ -159,7 +153,7 @@ onBeforeUnmount(() => {
   transform: translateX(100%);
 }
 
-@media (max-width: 560px) {
+@media (max-width: 900px) {
   .comments-drawer {
     width: 100vw;
   }

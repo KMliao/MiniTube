@@ -19,6 +19,7 @@ interface FeedEntry {
 const auth = useAuthStore()
 const ui = useUiStore()
 const router = useRouter()
+const commentsOpen = computed(() => ui.commentsTarget !== null)
 
 const scroller = ref<HTMLElement | null>(null)
 const entries = ref<FeedEntry[]>([])
@@ -221,8 +222,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="home-view">
-    <div v-if="ui.homeTab === 'hot'" class="hot-board-switch" aria-label="热榜周期">
+  <div class="home-view" :class="{ 'home-view--comments-open': commentsOpen }">
+    <div v-if="ui.homeTab === 'hot' && !commentsOpen" class="hot-board-switch" aria-label="热榜周期">
       <button
         v-for="board in hotBoards"
         :key="board.key"
@@ -376,12 +377,30 @@ onBeforeUnmount(() => {
 }
 
 .feed-scroller {
+  width: 100vw;
   height: 100dvh;
   overflow-y: auto;
   overflow-x: hidden;
   scroll-snap-type: y mandatory;
   scrollbar-width: none;
   overscroll-behavior-y: contain;
+  transition: width 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* 评论区打开时，Feed 收窄到左侧一半，右侧交给评论抽屉。 */
+.home-view--comments-open .feed-scroller {
+  width: 50vw;
+}
+
+/* 分屏时保留完整视频画面，不再像全屏时那样裁切。 */
+.home-view--comments-open :deep(.video-el) {
+  object-fit: contain;
+}
+
+@media (max-width: 900px) {
+  .home-view--comments-open .feed-scroller {
+    width: 100vw;
+  }
 }
 
 .feed-scroller::-webkit-scrollbar {

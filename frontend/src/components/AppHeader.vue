@@ -19,6 +19,7 @@ const menuRoot = ref<HTMLElement | null>(null)
 const isHome = computed(() => route.name === 'home')
 const onUploadPage = computed(() => route.name === 'upload')
 const onTasksPage = computed(() => route.name === 'tasks')
+const commentsOpen = computed(() => ui.commentsTarget !== null)
 
 function closeMenu(): void {
   menuOpen.value = false
@@ -91,7 +92,7 @@ watch(
       </div>
 
       <div class="app-header__center">
-        <HomeTabs v-if="isHome" />
+        <HomeTabs v-if="isHome && !commentsOpen" />
       </div>
 
       <div class="app-header__right">

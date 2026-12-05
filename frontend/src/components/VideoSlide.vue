@@ -422,7 +422,7 @@ onBeforeUnmount(() => {
 
 .video-shell {
   position: relative;
-  width: min(100%, 1560px);
+  width: 100%;
   height: 100%;
   margin: 0 auto;
   display: flex;
@@ -433,9 +433,16 @@ onBeforeUnmount(() => {
 .video-el {
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  /* 桌面端铺满宽度；移动端保留完整画面，避免竖屏裁切过重。 */
+  object-fit: cover;
   background: transparent;
   cursor: pointer;
+}
+
+@media (max-width: 900px) {
+  .video-el {
+    object-fit: contain;
+  }
 }
 
 .cover-probe {
