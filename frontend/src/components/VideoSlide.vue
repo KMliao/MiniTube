@@ -11,7 +11,6 @@ import {
   Heart,
   MessageCircle,
   Music2,
-  Pause,
   Play,
   Plus,
   Share2,
@@ -52,6 +51,7 @@ const mediaError = ref(false)
 const coverFailed = ref(false)
 const progress = ref(0)
 const burst = ref(false)
+let clickTimer: number | null = null
 
 const author = computed(() => {
   const own = auth.user?.id === props.video.user_id ? auth.user?.username : undefined
@@ -145,6 +145,26 @@ function onCanPlay(): void {
   if (props.active && paused.value) tryPlay()
 }
 
+function clearClickTimer(): void {
+  if (clickTimer !== null) {
+    window.clearTimeout(clickTimer)
+    clickTimer = null
+  }
+}
+
+function onVideoClick(event: MouseEvent): void {
+  // 等待双击判定，避免双击点赞时先触发一次暂停/播放。
+  if (event.detail > 1) {
+    clearClickTimer()
+    return
+  }
+  clearClickTimer()
+  clickTimer = window.setTimeout(() => {
+    clickTimer = null
+    togglePlay()
+  }, 220)
+}
+
 function togglePlay(): void {
   if (!playable.value) {
     toast(statusLabel(props.video.status) + '，暂时无法播放', 'info')
@@ -214,6 +234,7 @@ async function handleFavorite(): Promise<void> {
 }
 
 async function handleDoubleClick(): Promise<void> {
+  clearClickTimer()
   if (!liked.value) {
     await handleLike()
   } else {
@@ -259,6 +280,7 @@ onMounted(() => {
   if (props.active) void nextTick(tryPlay)
 })
 onBeforeUnmount(() => {
+  clearClickTimer()
   videoEl.value?.pause()
 })
 </script>
@@ -281,6 +303,7 @@ onBeforeUnmount(() => {
         @error="onMediaError"
         @play="paused = false"
         @pause="paused = true"
+        @click="onVideoClick"
         @dblclick="handleDoubleClick"
       />
 
@@ -293,15 +316,19 @@ onBeforeUnmount(() => {
         @error="coverFailed = true"
       />
 
-      <button
-        v-if="paused && playable && !mediaError"
-        type="button"
-        class="center-play"
-        aria-label="播放"
-        @click="togglePlay"
-      >
-        <Play :size="34" fill="currentColor" />
-      </button>
+      <Transition name="pause">
+        <button
+          v-if="paused && playable && !mediaError"
+          type="button"
+          class="pause-state"
+          aria-label="视频已暂停，点击继续播放"
+          @click.stop="togglePlay"
+        >
+          <span class="pause-state__disc">
+            <Play :size="40" fill="currentColor" :stroke-width="3" />
+          </span>
+        </button>
+      </Transition>
 
       <div v-if="!playable || mediaError" class="media-notice">
         <strong>{{ mediaError ? '视频暂时无法播放' : statusLabel(video.status) }}</strong>
@@ -474,30 +501,82 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.center-play {
+.pause-state {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 78px;
-  height: 78px;
+  z-index: 3;
   display: grid;
   place-items: center;
-  padding-left: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 50%;
-  background: rgba(12, 12, 18, 0.42);
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: #fff;
-  backdrop-filter: blur(12px);
+  font: inherit;
   transform: translate(-50%, -50%);
   cursor: pointer;
-  transition:
-    transform 180ms ease,
-    background 180ms ease;
 }
 
-.center-play:hover {
-  transform: translate(-50%, -50%) scale(1.06);
-  background: rgba(12, 12, 18, 0.62);
+.pause-state__disc {
+  width: 88px;
+  height: 88px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 50% 22%, rgba(255, 255, 255, 0.14), transparent 58%),
+    rgba(8, 8, 14, 0.42);
+  box-shadow:
+    0 16px 48px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(16px) saturate(1.2);
+  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+  transition:
+    transform 180ms ease,
+    background 180ms ease,
+    border-color 180ms ease;
+}
+
+.pause-state:hover .pause-state__disc {
+  border-color: rgba(255, 255, 255, 0.28);
+  background:
+    radial-gradient(circle at 50% 22%, rgba(255, 255, 255, 0.2), transparent 58%),
+    rgba(8, 8, 14, 0.54);
+  transform: scale(1.05);
+}
+
+.pause-state:focus-visible {
+  outline: none;
+}
+
+.pause-state:focus-visible .pause-state__disc {
+  outline: 2px solid rgba(37, 244, 238, 0.7);
+  outline-offset: 3px;
+}
+
+.pause-state__disc svg {
+  margin-left: 4px;
+  opacity: 0.86;
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.4));
+}
+
+.pause-enter-active,
+.pause-leave-active {
+  transition:
+    opacity 180ms ease,
+    transform 180ms ease;
+}
+
+.pause-leave-active {
+  pointer-events: none;
+}
+
+.pause-enter-from,
+.pause-leave-to {
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.92);
 }
 
 .media-notice {
@@ -1038,9 +1117,9 @@ onBeforeUnmount(() => {
   .rank-badge__no {
     font-size: 19px;
   }
-  .center-play {
-    width: 62px;
-    height: 62px;
+  .pause-state__disc {
+    width: 70px;
+    height: 70px;
   }
   .reason-chips {
     display: none;
