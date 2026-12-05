@@ -543,9 +543,30 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 8px 12px 8px 9px;
   border-radius: 12px;
-  background: rgba(10, 10, 14, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(16px);
+  /* 深色底保证在亮色/杂色视频上也有稳定对比度。 */
+  background: rgba(8, 8, 13, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(18px) saturate(1.15);
+  -webkit-backdrop-filter: blur(18px) saturate(1.15);
+  isolation: isolate;
+  overflow: hidden;
+}
+
+/* 榜单色只作为低饱和氛围层，不能牺牲文字可读性。 */
+.rank-badge::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.rank-badge > * {
+  position: relative;
+  z-index: 1;
 }
 
 .rank-badge__icon {
@@ -555,7 +576,7 @@ onBeforeUnmount(() => {
   place-items: center;
   border-radius: 7px;
   color: #ffd27a;
-  background: rgba(255, 210, 122, 0.12);
+  background: rgba(255, 210, 122, 0.16);
 }
 
 .rank-badge__no {
@@ -567,65 +588,61 @@ onBeforeUnmount(() => {
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.75));
 }
 
 .rank-badge__label {
-  color: rgba(255, 255, 255, 0.58);
+  color: #f2f2f6;
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.14em;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
 }
 
 /* 实时榜：暖色火焰 */
 .rank-badge--realtime {
-  border-color: rgba(255, 154, 61, 0.3);
-  background: linear-gradient(135deg, rgba(254, 44, 85, 0.2), rgba(255, 154, 61, 0.1));
-  box-shadow: 0 8px 28px rgba(254, 44, 85, 0.12);
+  border-color: rgba(255, 154, 61, 0.4);
+}
+.rank-badge--realtime::before {
+  background: linear-gradient(135deg, rgba(254, 44, 85, 0.26), rgba(255, 154, 61, 0.12));
 }
 .rank-badge--realtime .rank-badge__icon {
   color: #ffb15c;
-  background: rgba(255, 154, 61, 0.16);
-}
-.rank-badge--realtime .rank-badge__label {
-  color: #ffc47a;
+  background: rgba(255, 154, 61, 0.2);
 }
 
 /* 日榜：青蓝日历 */
 .rank-badge--daily {
-  border-color: rgba(37, 244, 238, 0.3);
-  background: linear-gradient(135deg, rgba(37, 244, 238, 0.16), rgba(69, 125, 255, 0.1));
-  box-shadow: 0 8px 28px rgba(37, 244, 238, 0.1);
+  border-color: rgba(37, 244, 238, 0.4);
+}
+.rank-badge--daily::before {
+  background: linear-gradient(135deg, rgba(37, 244, 238, 0.22), rgba(69, 125, 255, 0.12));
 }
 .rank-badge--daily .rank-badge__icon {
   color: #8ffffb;
-  background: rgba(37, 244, 238, 0.14);
+  background: rgba(37, 244, 238, 0.18);
 }
 .rank-badge--daily .rank-badge__no {
   background: linear-gradient(135deg, #d7ffff, #25f4ee);
   -webkit-background-clip: text;
   background-clip: text;
 }
-.rank-badge--daily .rank-badge__label {
-  color: #9afffc;
-}
 
 /* 周榜：紫粉日历范围 */
 .rank-badge--weekly {
-  border-color: rgba(196, 167, 255, 0.32);
-  background: linear-gradient(135deg, rgba(196, 167, 255, 0.17), rgba(254, 44, 85, 0.08));
-  box-shadow: 0 8px 28px rgba(146, 96, 255, 0.12);
+  border-color: rgba(196, 167, 255, 0.42);
+}
+.rank-badge--weekly::before {
+  background: linear-gradient(135deg, rgba(196, 167, 255, 0.24), rgba(254, 44, 85, 0.1));
 }
 .rank-badge--weekly .rank-badge__icon {
   color: #d3bdff;
-  background: rgba(196, 167, 255, 0.16);
+  background: rgba(196, 167, 255, 0.2);
 }
 .rank-badge--weekly .rank-badge__no {
   background: linear-gradient(135deg, #f0e7ff, #b391ff);
   -webkit-background-clip: text;
   background-clip: text;
-}
-.rank-badge--weekly .rank-badge__label {
-  color: #d8c6ff;
 }
 
 /* 前三名的数字保留金属质感，但每个榜单有自己的色系。 */
