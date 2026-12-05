@@ -255,6 +255,7 @@ onBeforeUnmount(() => {
             :rank="entry.rank"
             :score="entry.score"
             :reasons="entry.reasons"
+            :board="ui.hotBoard"
           />
 
           <div class="feed-sentinel">
