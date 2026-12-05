@@ -60,6 +60,9 @@ const author = computed(() => {
 const isSelf = computed(() => auth.user?.id === props.video.user_id)
 // Feed/List/Hot/Recommend 现在只返回 ready 视频。
 const playable = computed(() => props.video.status === 'ready')
+const showPauseState = computed(
+  () => props.active && paused.value && playable.value && !mediaError.value,
+)
 const videoSrc = computed(() => (props.near && playable.value ? playUrl(props.video.id) : undefined))
 // 后端把封面 302 也计入全局限流，Feed 一次性挂载几十条时不能同时拉所有封面。
 // 只为当前项和前后各一条加载封面，滚动到附近时再按需请求。
@@ -316,19 +319,19 @@ onBeforeUnmount(() => {
         @error="coverFailed = true"
       />
 
-      <Transition name="pause">
-        <button
-          v-if="paused && playable && !mediaError"
-          type="button"
-          class="pause-state"
-          aria-label="视频已暂停，点击继续播放"
-          @click.stop="togglePlay"
-        >
-          <span class="pause-state__disc">
-            <Play :size="40" fill="currentColor" :stroke-width="3" />
-          </span>
-        </button>
-      </Transition>
+      <button
+        type="button"
+        class="pause-state"
+        :class="{ 'is-visible': showPauseState }"
+        :aria-hidden="!showPauseState"
+        :tabindex="showPauseState ? 0 : -1"
+        aria-label="视频已暂停，点击继续播放"
+        @click.stop="togglePlay"
+      >
+        <span class="pause-state__disc">
+          <Play :size="40" fill="currentColor" :stroke-width="3" />
+        </span>
+      </button>
 
       <div v-if="!playable || mediaError" class="media-notice">
         <strong>{{ mediaError ? '视频暂时无法播放' : statusLabel(video.status) }}</strong>
@@ -513,8 +516,26 @@ onBeforeUnmount(() => {
   background: transparent;
   color: #fff;
   font: inherit;
-  transform: translate(-50%, -50%);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, -50%) scale(0.92);
+  transition:
+    opacity 240ms cubic-bezier(0.4, 0, 0.2, 1),
+    transform 260ms cubic-bezier(0.4, 0, 0.2, 1),
+    visibility 0s linear 260ms;
   cursor: pointer;
+}
+
+.pause-state.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate(-50%, -50%) scale(1);
+  transition:
+    opacity 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 340ms cubic-bezier(0.16, 1, 0.3, 1),
+    visibility 0s;
 }
 
 .pause-state__disc {
@@ -531,8 +552,6 @@ onBeforeUnmount(() => {
     0 16px 48px rgba(0, 0, 0, 0.36),
     inset 0 1px 0 rgba(255, 255, 255, 0.14);
   color: rgba(255, 255, 255, 0.9);
-  backdrop-filter: blur(16px) saturate(1.2);
-  -webkit-backdrop-filter: blur(16px) saturate(1.2);
   transition:
     transform 180ms ease,
     background 180ms ease,
@@ -559,24 +578,6 @@ onBeforeUnmount(() => {
 .pause-state__disc svg {
   margin-left: 4px;
   opacity: 0.86;
-  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.4));
-}
-
-.pause-enter-active,
-.pause-leave-active {
-  transition:
-    opacity 180ms ease,
-    transform 180ms ease;
-}
-
-.pause-leave-active {
-  pointer-events: none;
-}
-
-.pause-enter-from,
-.pause-leave-to {
-  opacity: 0;
-  transform: translate(-50%, -50%) scale(0.92);
 }
 
 .media-notice {
