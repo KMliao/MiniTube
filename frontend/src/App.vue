@@ -1,0 +1,85 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import AppHeader from '@/components/AppHeader.vue'
+import SideNav from '@/components/SideNav.vue'
+import CommentsDrawer from '@/components/CommentsDrawer.vue'
+import LoginPromptModal from '@/components/LoginPromptModal.vue'
+import ToastHost from '@/components/ToastHost.vue'
+import { useAuthStore } from '@/stores/auth'
+import { useInteractionStore } from '@/stores/interactions'
+import { useUiStore } from '@/stores/ui'
+import { toast } from '@/composables/useToast'
+
+const auth = useAuthStore()
+const interactions = useInteractionStore()
+const ui = useUiStore()
+const route = useRoute()
+
+const plain = computed(() => route.meta.plain === true)
+
+function onAuthExpired(): void {
+  if (!auth.token) return
+  auth.logout()
+  toast('登录状态已失效，请重新登录', 'error')
+  ui.requireLogin('登录状态已失效，请重新登录')
+}
+
+watch(
+  () => auth.user?.id,
+  (id) => {
+    interactions.loadForUser(id ?? null)
+  },
+  { immediate: true },
+)
+
+onMounted(async () => {
+  window.addEventListener('minitube:auth-expired', onAuthExpired)
+  if (auth.token) {
+    await auth.fetchMe()
+  }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('minitube:auth-expired', onAuthExpired)
+})
+</script>
+
+<template>
+  <div class="app-shell" :class="{ 'app-shell--plain': plain }">
+    <AppHeader v-if="!plain" />
+    <SideNav v-if="!plain" />
+
+    <main class="app-main">
+      <RouterView v-slot="{ Component }">
+        <Transition name="page" mode="out-in">
+          <component :is="Component" :key="route.fullPath" />
+        </Transition>
+      </RouterView>
+    </main>
+
+    <CommentsDrawer />
+    <LoginPromptModal />
+    <ToastHost />
+  </div>
+</template>
+
+<style scoped>
+.app-shell {
+  min-height: 100dvh;
+}
+
+.app-main {
+  min-height: 100dvh;
+}
+
+.page-enter-active,
+.page-leave-active {
+  transition: opacity 180ms ease;
+}
+
+.page-enter-from,
+.page-leave-to {
+  opacity: 0;
+}
+</style>

@@ -46,7 +46,17 @@ docker-compose --env-file .env -f deploy/compose.yaml up --build -d
 
 ## 前端
 
-把前端代码放到 `frontend/` 即可。后端接口都以 `/api/v1` 开头：
+前端位于 `frontend/`，技术栈是 Vue 3 + Vite + TypeScript + Pinia。
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+默认访问 `http://localhost:5173`，开发服务器会把 `/api` 和 `/s3` 代理到本地后端与对象存储。
+
+后端接口都以 `/api/v1` 开头：
 
 - 认证：`/api/v1/users/register`、`/api/v1/users/login`
 - 视频：`/api/v1/videos/...`
