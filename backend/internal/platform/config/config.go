@@ -114,6 +114,9 @@ type RateLimitConfig struct {
 	UploadPartURL  RateLimitRuleConfig `mapstructure:"upload_part_url"`
 	UploadComplete RateLimitRuleConfig `mapstructure:"upload_complete"`
 	MediaURL       RateLimitRuleConfig `mapstructure:"media_url"`
+	// CoverURL 只限制封面临时 URL 的签发。封面是小图，和视频播放的带宽成本不同，
+	// 因此单独使用更宽松的额度，避免收藏页/网格页批量加载封面时被 30/min 卡住。
+	CoverURL RateLimitRuleConfig `mapstructure:"cover_url"`
 }
 
 // Feed流相关配置，主要是榜单重建时间
@@ -214,6 +217,8 @@ func Load() (*Config, error) {
 	v.SetDefault("ratelimit.upload_complete.burst", 2)
 	v.SetDefault("ratelimit.media_url.per_minute", 30)
 	v.SetDefault("ratelimit.media_url.burst", 10)
+	v.SetDefault("ratelimit.cover_url.per_minute", 600)
+	v.SetDefault("ratelimit.cover_url.burst", 120)
 	// 添加上Feed相关配置
 	v.SetDefault("feed.refresh_interval", "1m")
 

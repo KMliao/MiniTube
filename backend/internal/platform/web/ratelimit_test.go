@@ -27,6 +27,16 @@ func TestConfiguredRuleUsesDefaultsAndExplicitValues(t *testing.T) {
 	}
 }
 
+func TestRateLimiterSplitsPlayAndCoverDefaults(t *testing.T) {
+	limiter := NewRateLimiter(nil, config.RateLimitConfig{})
+	if limiter.mediaURL != (rateRule{perMinute: defaultMediaURLPerMinute, burst: defaultMediaURLBurst}) {
+		t.Fatalf("播放额度不应被封面调整影响: %+v", limiter.mediaURL)
+	}
+	if limiter.coverURL != (rateRule{perMinute: defaultCoverURLPerMinute, burst: defaultCoverURLBurst}) {
+		t.Fatalf("封面默认额度不正确: %+v", limiter.coverURL)
+	}
+}
+
 func TestRateLimitKeyIsStableAndDoesNotContainPrincipal(t *testing.T) {
 	first := rateLimitKey("ip", "203.0.113.7", "public:feed")
 	if first != rateLimitKey("ip", "203.0.113.7", "public:feed") {

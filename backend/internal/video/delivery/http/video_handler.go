@@ -96,8 +96,8 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc
 		rg.GET("/:id", ratelimiter.PublicRead("video:detail"), h.Get)
 		rg.GET("/", ratelimiter.PublicRead("video:list"), h.List)
 		rg.GET("/:id/play", ratelimiter.PublicMedia("video:play"), h.Play)
-		// M05新增获取封面临时URL
-		rg.GET("/:id/cover", ratelimiter.PublicMedia("video:cover"), h.Cover)
+		// 封面是小图，使用独立额度，避免网格页批量加载时挤占视频播放额度。
+		rg.GET("/:id/cover", ratelimiter.PublicCover("video:cover"), h.Cover)
 	}
 }
 

@@ -87,6 +87,8 @@ const (
 	defaultCompleteBurst           = 2
 	defaultMediaURLPerMinute       = 30
 	defaultMediaURLBurst           = 10
+	defaultCoverURLPerMinute       = 600
+	defaultCoverURLBurst           = 120
 	maxWeightedRequestBody         = 8 * 1024
 )
 
@@ -119,6 +121,7 @@ type RateLimiter struct {
 	partURL        rateRule
 	uploadComplete rateRule
 	mediaURL       rateRule
+	coverURL       rateRule
 }
 
 // NewRateLimiter 根据配置创建分层限流器；缺失或非正数配置会使用代码中的安全默认值。
@@ -143,6 +146,7 @@ func NewRateLimiter(rdb *redis.Client, cfg config.RateLimitConfig) *RateLimiter 
 		partURL:        partURLRule,
 		uploadComplete: configuredRule(cfg.UploadComplete, defaultCompletePerMinute, defaultCompleteBurst),
 		mediaURL:       configuredRule(cfg.MediaURL, defaultMediaURLPerMinute, defaultMediaURLBurst),
+		coverURL:       configuredRule(cfg.CoverURL, defaultCoverURLPerMinute, defaultCoverURLBurst),
 	}
 }
 
@@ -178,7 +182,8 @@ func (l *RateLimiter) PublicRead(route string) gin.HandlerFunc {
 	}
 }
 
-// PublicMedia 对播放和封面临时 URL 这类公开接口设置较低的独立额度，并继续受公开 IP 总额度约束。
+// PublicMedia 对播放 URL 设置较低的独立额度，并继续受公开 IP 总额度约束。
+// 播放会消耗对象存储带宽，和封面签发 URL 的成本不同，所以不共用额度。
 func (l *RateLimiter) PublicMedia(route string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ip := c.ClientIP()
@@ -187,6 +192,18 @@ func (l *RateLimiter) PublicMedia(route string) gin.HandlerFunc {
 			l.bucket("ip", ip, "media:"+route, l.mediaURL, 1),
 		}
 		l.enforce(c, "ip", route, buckets)
+	}
+}
+
+// PublicCover 单独限制封面临时 URL 的签发。
+// 封面是小图，签发 URL 本身只做本地 HMAC；不需要和视频播放共享 30/min 的低额度。
+// 全站 IP 兜底仍由 GlobalIP 中间件负责，因此这里只保留封面专属桶。
+func (l *RateLimiter) PublicCover(route string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ip := c.ClientIP()
+		l.enforce(c, "ip", route, []tokenBucket{
+			l.bucket("ip", ip, "cover:"+route, l.coverURL, 1),
+		})
 	}
 }
 

@@ -197,7 +197,7 @@ onBeforeUnmount(() => {
             <span>作品</span>
           </div>
           <div class="stat-card">
-            <strong>{{ favorites.length }}</strong>
+            <strong>{{ favorites.length }}{{ favoritesHasMore ? '+' : '' }}</strong>
             <span>收藏</span>
           </div>
           <div class="stat-card">
@@ -223,7 +223,7 @@ onBeforeUnmount(() => {
             @click="tab = 'favorites'; loadFavorites(true)"
           >
             收藏
-            <span>{{ favorites.length }}</span>
+            <span>{{ favorites.length }}{{ favoritesHasMore ? '+' : '' }}</span>
           </button>
           <button
             type="button"

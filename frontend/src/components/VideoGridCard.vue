@@ -13,6 +13,9 @@ const auth = useAuthStore()
 
 const failed = ref(false)
 const cover = computed(() => coverUrl(props.video.id))
+const fallbackText = computed(() =>
+  props.video.status === 'ready' ? '封面暂时不可用' : statusLabel(props.video.status),
+)
 const author = computed(() => {
   const own = auth.user?.id === props.video.user_id ? auth.user.username : undefined
   return userViewOf(props.video.user_id, own)
@@ -26,7 +29,7 @@ const ready = computed(() => props.video.status === 'ready')
       <img v-if="!failed" :src="cover" :alt="video.title" loading="lazy" @error="failed = true" />
       <div v-if="failed" class="video-card__fallback">
         <Play :size="26" :stroke-width="1.6" />
-        <span>{{ statusLabel(video.status) }}</span>
+        <span>{{ fallbackText }}</span>
       </div>
       <div class="video-card__shade" />
       <span v-if="!ready" class="video-card__status is-warn">{{ statusLabel(video.status) }}</span>
