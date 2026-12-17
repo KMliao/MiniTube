@@ -97,7 +97,7 @@ func main() {
 	videoRepo := videoinfra.NewVideoRepository(db)
 	interactionRepo := interactioninfra.NewInteractionRepository(db)
 	feedVideoStatsRepository := feedinfra.NewFeedVideoStatsRepository(db, rdb)
-	followingRepo := feedinfra.NewFollowingFeedRepository(db)
+	followingRepo := feedinfra.NewFollowingFeedRepository(db, rdb, cfg.Feed.FanoutThreshold)
 	favoriteFeedRepo := feedinfra.NewFavoriteFeedRepository(db)
 	hotFeedRepository := feedinfra.NewHotFeedRepository(db, rdb)
 	recommendFeedRepository := feedinfra.NewRecommendFeedRepository(db, rdb)
@@ -108,7 +108,7 @@ func main() {
 	videoSvc := videoapp.NewVideoService(videoRepo, storageRepo, cfg.Storage.PresignTTL, videoCache, videoViewCounter)
 	// 在初始化社交行为application前先新建一个跨业务gate
 	gate := serviceGate{videos: videoRepo, users: userRepo}
-	interactionSvc := interactionapp.NewInteractionService(interactionRepo, gate)
+	interactionSvc := interactionapp.NewInteractionService(interactionRepo, gate, followingRepo)
 	feedSvc := feedapp.NewFeedService(followingRepo, favoriteFeedRepo, hotFeedRepository, recommendFeedRepository, feedVideoStatsRepository)
 	userHandler := userhttp.NewUserHandler(userSvc)
 	videoHandler := videohttp.NewVideoHandler(videoSvc)

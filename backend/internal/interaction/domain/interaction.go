@@ -66,3 +66,8 @@ type ExternalGate interface {
 	// 关注时用
 	EnsureUserExists(ctx context.Context, userID int64) error
 }
+
+// FollowFeedBackfiller 用于新关注时把对方已发布的推模型视频补进当前用户收件箱。
+type FollowFeedBackfiller interface {
+	BackfillFollow(ctx context.Context, followerID, followeeID int64) error
+}

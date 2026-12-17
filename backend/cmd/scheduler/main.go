@@ -68,7 +68,7 @@ func main() {
 	// 3. 注入热榜刷新和 outbox 投递所需的仓储；这两个循环只由 scheduler 单实例运行。
 	videoRepo := videoinfra.NewVideoRepository(db)
 	feedStats := feedinfra.NewFeedVideoStatsRepository(db, rdb)
-	followingRepo := feedinfra.NewFollowingFeedRepository(db)
+	followingRepo := feedinfra.NewFollowingFeedRepository(db, rdb, cfg.Feed.FanoutThreshold)
 	favoriteRepo := feedinfra.NewFavoriteFeedRepository(db)
 	hotRepo := feedinfra.NewHotFeedRepository(db, rdb)
 	recommendRepo := feedinfra.NewRecommendFeedRepository(db, rdb)

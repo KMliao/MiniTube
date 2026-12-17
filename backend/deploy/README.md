@@ -37,8 +37,10 @@ flowchart LR
     MQ --> Worker1[转码 worker 1]
     MQ --> WorkerN[转码 worker N]
     Worker1 --> MySQL
+    Worker1 --> Redis
     Worker1 --> Storage
     WorkerN --> MySQL
+    WorkerN --> Redis
     WorkerN --> Storage
     Browser -->|预签名直传 :8333| Storage
 ```
@@ -94,7 +96,7 @@ docker-compose --env-file .env -f deploy/compose.yaml logs -f nginx api schedule
 
 服务入口默认为 `http://localhost:8080`。对象存储 S3 端口默认为 `8333`。MySQL、Redis 和 RabbitMQ 都没有映射到宿主机端口，只能由 Docker 网络中的服务访问。
 
-`scheduler` 保持一个副本，因为它负责单实例 outbox 投递和热榜定时刷新。多个 API 实例不会启动这两个后台循环。转码 worker 使用 RabbitMQ 消费队列，可以独立扩容；扩容后 MySQL 连接池总量也会随之增加。
+`scheduler` 保持一个副本，因为它负责单实例 outbox 投递和实时热榜定时刷新。多个 API 实例不会启动这两个后台循环。转码 worker 使用 RabbitMQ 消费队列，可以独立扩容；视频 ready 后会连接 Redis，按 `FEED_FANOUT_THRESHOLD` 决定写入低粉作者粉丝收件箱还是保留实时拉取。扩容后 MySQL 和 Redis 连接总量也会随之增加。
 
 连接数估算时，应把所有副本的上限相加：
 
@@ -108,7 +110,7 @@ Compose 中三个角色分别使用 `API_MAX_OPEN_CONNS`、`WORKER_MAX_OPEN_CONN
 
 ## 数据库迁移
 
-首次启动时，MySQL 容器会在空数据卷初始化期间按顺序执行 `backend/migrations/` 中的七个 `.up.sql` 文件，再报告健康状态；API、scheduler 和 worker 会等数据库健康后启动。MySQL 只会对空数据卷执行初始化脚本，已有数据卷不会重复执行。
+首次启动时，MySQL 容器会在空数据卷初始化期间按顺序执行 `backend/migrations/` 中的八个 `.up.sql` 文件，再报告健康状态；API、scheduler 和 worker 会等数据库健康后启动。MySQL 只会对空数据卷执行初始化脚本，已有数据卷不会重复执行。
 
 已有数据库需要升级时，应先备份，再按版本顺序应用尚未执行的 migration；不要对已有数据卷使用 `down -v`，这会连同数据库数据一起删除。
 

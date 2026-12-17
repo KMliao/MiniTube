@@ -61,6 +61,12 @@ func (e *TranscodeClaimBusyError) Error() string {
 	return fmt.Sprintf("转码任务已被其他worker领取，约 %s 后可重新领取", e.RetryAfter)
 }
 
+// ReadyVideoFanout 在视频进入 ready 后执行关注流投递决策。
+// 实现方在成功写入粉丝收件箱后会把视频标记为 push；失败时视频保持 pull，由关注流实时拉取兜底。
+type ReadyVideoFanout interface {
+	PublishReadyVideo(ctx context.Context, videoID, authorID int64) error
+}
+
 // 转码消息队列的消息体的样子
 type TranscodeJob struct {
 	// 转码任务的ID

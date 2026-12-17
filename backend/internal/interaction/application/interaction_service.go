@@ -4,6 +4,7 @@ import (
 	"MiniTube/internal/interaction/domain"
 	"context"
 	"fmt"
+	"log/slog"
 )
 
 // InteractionService 协调用户点赞、关注和评论等互动操作。
@@ -12,10 +13,12 @@ type InteractionService struct {
 	repo domain.InteractionRepository
 	// gates 检查互动操作依赖的视频可见性和用户存在性。
 	gates domain.ExternalGate
+	// followBackfiller 在新关注时回填对方的推模型视频；为空时只依赖后续新视频推送。
+	followBackfiller domain.FollowFeedBackfiller
 }
 
-func NewInteractionService(repo domain.InteractionRepository, gates domain.ExternalGate) *InteractionService {
-	return &InteractionService{repo: repo, gates: gates}
+func NewInteractionService(repo domain.InteractionRepository, gates domain.ExternalGate, followBackfiller domain.FollowFeedBackfiller) *InteractionService {
+	return &InteractionService{repo: repo, gates: gates, followBackfiller: followBackfiller}
 }
 
 const (
@@ -115,6 +118,12 @@ func (s *InteractionService) Follow(ctx context.Context, followerID, followeeID 
 	// 3. 写入关注关系；仓储负责将重复关注处理为幂等操作。
 	if err := s.repo.InsertFollow(ctx, followerID, followeeID); err != nil {
 		return fmt.Errorf("插入关注关系 %d -> %d: %w", followerID, followeeID, err)
+	}
+	// 4. 新关注时回填对方已经发布的推模型视频；失败不影响关注成功，后续新视频仍会正常推送。
+	if s.followBackfiller != nil {
+		if err := s.followBackfiller.BackfillFollow(ctx, followerID, followeeID); err != nil {
+			slog.Warn("关注成功后回填推模型收件箱失败", "follower_id", followerID, "followee_id", followeeID, "error", err)
+		}
 	}
 	return nil
 }

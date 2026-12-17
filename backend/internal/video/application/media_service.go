@@ -13,6 +13,7 @@ const (
 	defaultTranscodeJobTimeout = 5 * time.Minute
 	transcodeLeaseGracePeriod  = 30 * time.Second
 	claimReleaseTimeout        = 5 * time.Second
+	fanoutTimeout              = 5 * time.Second
 )
 
 // MediaService 执行转码任务并推进视频媒体处理状态。
@@ -23,12 +24,14 @@ type MediaService struct {
 	transcoder domain.Transcoder
 	// covers 从源视频生成封面产物。
 	covers domain.CoverGenerator
+	// fanout 在视频进入 ready 后执行关注流推模型投递；为空时只保留拉模型路径。
+	fanout domain.ReadyVideoFanout
 	// claimLeaseDuration 比单任务超时稍长，避免正常转码尚未结束时租约提前过期。
 	claimLeaseDuration time.Duration
 }
 
-// NewMediaService 创建媒体处理服务并注入视频、转码和封面生成能力。
-func NewMediaService(repo domain.VideoRepository, transcoder domain.Transcoder, covers domain.CoverGenerator, jobTimeout time.Duration) *MediaService {
+// NewMediaService 创建媒体处理服务并注入视频、转码、封面生成和关注流投递能力。
+func NewMediaService(repo domain.VideoRepository, transcoder domain.Transcoder, covers domain.CoverGenerator, jobTimeout time.Duration, fanout domain.ReadyVideoFanout) *MediaService {
 	if jobTimeout <= 0 {
 		jobTimeout = defaultTranscodeJobTimeout
 	}
@@ -36,6 +39,7 @@ func NewMediaService(repo domain.VideoRepository, transcoder domain.Transcoder, 
 		repo:               repo,
 		transcoder:         transcoder,
 		covers:             covers,
+		fanout:             fanout,
 		claimLeaseDuration: jobTimeout + transcodeLeaseGracePeriod,
 	}
 }
@@ -114,6 +118,15 @@ func (s *MediaService) ProcessJob(ctx context.Context, job domain.TranscodeJob) 
 		return fmt.Errorf("保存已转码视频 %d: %w", job.VideoID, err)
 	}
 	completed = true
+
+	// 6. 视频已经 ready，异步语义的关注流投递在此同步执行；失败只告警，视频默认仍是 pull 模式，不会丢。
+	if s.fanout != nil {
+		fanoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fanoutTimeout)
+		defer cancel()
+		if err := s.fanout.PublishReadyVideo(fanoutCtx, video.ID, video.UserID); err != nil {
+			slog.Warn("视频 ready 后执行关注流投递失败，保留拉模型路径", "video_id", video.ID, "error", err)
+		}
+	}
 	return nil
 }
 

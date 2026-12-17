@@ -60,6 +60,10 @@ x-worker-environment: &worker-environment
   WORKER_FFMPEG_PATH: ffmpeg
   WORKER_MAX_RETRY: "3"
   WORKER_JOB_TIMEOUT: 5m
+  REDIS_ADDR: redis:6379
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?请先在 .env 中设置 REDIS_PASSWORD}
+  REDIS_DB: "0"
+  FEED_FANOUT_THRESHOLD: ${FEED_FANOUT_THRESHOLD:-50}
 
 services:
   # MySQL 只在 Docker 网络中开放；宿主机端口不直接暴露。
@@ -80,6 +84,7 @@ services:
       - ../migrations/000005_feed_query_indexes.up.sql:/docker-entrypoint-initdb.d/005_feed_query_indexes.sql:ro
       - ../migrations/000006_video_transcode_claim_lease.up.sql:/docker-entrypoint-initdb.d/006_video_transcode_claim_lease.sql:ro
       - ../migrations/000007_social_stats_favorites.up.sql:/docker-entrypoint-initdb.d/007_social_stats_favorites.sql:ro
+      - ../migrations/000008_following_feed_delivery.up.sql:/docker-entrypoint-initdb.d/008_following_feed_delivery.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
       interval: 5s
@@ -154,6 +159,8 @@ services:
     environment: *worker-environment
     depends_on:
       mysql:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy

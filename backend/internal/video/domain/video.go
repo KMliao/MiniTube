@@ -16,6 +16,8 @@ type Video struct {
 	Description string `gorm:"not null;size:1024;default:''"`
 	// 视频处理状态由服务端维护：新任务从 uploading 开始，对外公开时必须为 ready。
 	Status string `gorm:"not null;size:16;index:idx_videos_status_id,priority:1;index:idx_videos_user_status_id,priority:2;index:idx_videos_status_published,priority:1"`
+	// FeedDelivery 表示关注流投递方式：pull 为实时拉取（默认，存量视频和高粉作者），push 为已写入粉丝收件箱。
+	FeedDelivery string `gorm:"column:feed_delivery;size:16;not null;default:'pull'"`
 	// PublishedAt 是视频首次进入 ready 的时间，供热榜和推荐按发布时间筛选；
 	// created_at 只是上传任务创建时间，不能代表真正对外可消费的时间。
 	PublishedAt *time.Time `gorm:"column:published_at;index:idx_videos_status_published,priority:2"`
