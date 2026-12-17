@@ -51,6 +51,15 @@ npm run preview   # 本地预览 dist
 
 本地重新生成数据可以参考 `backend/scripts/seed_demo.go`（`scripts/` 默认被根目录 `.gitignore` 忽略，只保留在本地）。
 
+演示前如果 mock 数据时间已经比较久，可以刷新视频/互动时间，避免实时热榜（最近 24 小时）和推荐流（最近 30 天）被过滤空：
+
+```powershell
+cd backend
+powershell -ExecutionPolicy Bypass -File .\tools\refresh-mock-times\refresh-mock-times.ps1
+```
+
+说明见 [`../backend/tools/refresh-mock-times/README.md`](../backend/tools/refresh-mock-times/README.md)。
+
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |

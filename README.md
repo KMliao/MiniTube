@@ -61,7 +61,18 @@ npm run dev
 - 认证：`/api/v1/users/register`、`/api/v1/users/login`
 - 视频：`/api/v1/videos/...`
 - 社交：点赞、收藏、评论、关注
-- Feed：`/api/v1/feed/following`、`/favorites`、`/hot`、`/hot/daily`、`/hot/weekly`、`/recommend`
+- Feed：`/api/v1/feed/following`、`/favorites`、`/hot`、`/recommend`
+
+## 演示前刷新 Mock 数据时间
+
+实时热榜只取最近 24 小时发布的视频，推荐流只取最近 30 天内的候选。演示前建议手动刷新一次 mock 时间：
+
+```powershell
+cd backend
+powershell -ExecutionPolicy Bypass -File .\tools\refresh-mock-times\refresh-mock-times.ps1
+```
+
+脚本会把最新 12 条 ready 视频排到最近 24 小时内、其余视频排到 29 天内，同时刷新互动/关注/用户时间，清理视频详情缓存并重启 scheduler 立即重建热榜。详细说明见 [`backend/tools/refresh-mock-times/README.md`](backend/tools/refresh-mock-times/README.md)。
 
 ## 文档
 
