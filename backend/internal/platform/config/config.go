@@ -91,12 +91,10 @@ type CacheConfig struct {
 	NotFoundTTL time.Duration `mapstructure:"not_found_ttl"`
 }
 
-// RateLimitRuleConfig 描述令牌桶的补充速度和可突发容量。
+// RateLimitRuleConfig 描述滑动窗口在 1 分钟内允许通过的最大请求量。
 type RateLimitRuleConfig struct {
-	// PerMinute 是持续补充速度，单位为每分钟令牌数。
+	// PerMinute 是任意连续 60 秒窗口内允许的请求/计费数量。
 	PerMinute int `mapstructure:"per_minute"`
-	// Burst 是桶最多可积累的令牌数，决定短时间内允许的突发量。
-	Burst int `mapstructure:"burst"`
 }
 
 // RateLimitConfig 按流量来源、身份和操作成本配置多级限流。
@@ -119,10 +117,12 @@ type RateLimitConfig struct {
 	CoverURL RateLimitRuleConfig `mapstructure:"cover_url"`
 }
 
-// Feed流相关配置，主要是榜单重建时间
+// Feed流相关配置：热榜重建周期和关注流推拉结合阈值。
 type FeedConfig struct {
 	// 热榜 ZSet 的定时重建周期
 	RefreshInterval time.Duration `mapstructure:"refresh_interval"`
+	// FanoutThreshold 是关注流推模型阈值：作者粉丝数不超过该值时，新视频写入粉丝收件箱；超过时走实时拉取。
+	FanoutThreshold int `mapstructure:"fanout_threshold"`
 }
 
 // 总config结构体定义，汇总上面的全部
@@ -192,36 +192,23 @@ func Load() (*Config, error) {
 	v.SetDefault("cache.video_ttl", "10m")
 	v.SetDefault("cache.not_found_ttl", "30s")
 	v.SetDefault("ratelimit.global_ip.per_minute", 1800)
-	v.SetDefault("ratelimit.global_ip.burst", 300)
 	v.SetDefault("ratelimit.public_ip.per_minute", 180)
-	v.SetDefault("ratelimit.public_ip.burst", 40)
 	v.SetDefault("ratelimit.public_route.per_minute", 120)
-	v.SetDefault("ratelimit.public_route.burst", 30)
 	v.SetDefault("ratelimit.user_read.per_minute", 240)
-	v.SetDefault("ratelimit.user_read.burst", 60)
 	v.SetDefault("ratelimit.user_read_route.per_minute", 120)
-	v.SetDefault("ratelimit.user_read_route.burst", 30)
 	v.SetDefault("ratelimit.user_write.per_minute", 60)
-	v.SetDefault("ratelimit.user_write.burst", 15)
 	v.SetDefault("ratelimit.user_write_route.per_minute", 30)
-	v.SetDefault("ratelimit.user_write_route.burst", 10)
 	v.SetDefault("ratelimit.auth_attempt.per_minute", 10)
-	v.SetDefault("ratelimit.auth_attempt.burst", 3)
 	v.SetDefault("ratelimit.auth_route.per_minute", 6)
-	v.SetDefault("ratelimit.auth_route.burst", 2)
 	v.SetDefault("ratelimit.upload_create.per_minute", 6)
-	v.SetDefault("ratelimit.upload_create.burst", 2)
 	v.SetDefault("ratelimit.upload_part_url.per_minute", 600)
-	v.SetDefault("ratelimit.upload_part_url.burst", 200)
 	v.SetDefault("ratelimit.upload_complete.per_minute", 6)
-	v.SetDefault("ratelimit.upload_complete.burst", 2)
-	// 播放 URL 仍然比封面保守，但 30/min 不足以支撑 Feed 连续滑动和前后预加载。
+	// 播放 URL 额度覆盖 Feed 连续滑动和前后预加载；封面签发成本更低，额度更宽松。
 	v.SetDefault("ratelimit.media_url.per_minute", 120)
-	v.SetDefault("ratelimit.media_url.burst", 30)
 	v.SetDefault("ratelimit.cover_url.per_minute", 600)
-	v.SetDefault("ratelimit.cover_url.burst", 120)
 	// 添加上Feed相关配置
 	v.SetDefault("feed.refresh_interval", "1m")
+	v.SetDefault("feed.fanout_threshold", 50)
 
 	// 加载环境变量（配置和环境变量谁先谁后无所谓，只要注册了就会被环境变量覆盖）
 	// 固定操作，把配置键里的 "." 替换成 "_"，然后加载环境变量

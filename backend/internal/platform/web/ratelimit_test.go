@@ -19,24 +19,32 @@ import (
 )
 
 func TestConfiguredRuleUsesDefaultsAndExplicitValues(t *testing.T) {
-	if got := configuredRule(config.RateLimitRuleConfig{}, 120, 30); got != (rateRule{perMinute: 120, burst: 30}) {
+	if got := configuredRule(config.RateLimitRuleConfig{}, 120); got != (rateRule{perMinute: 120}) {
 		t.Fatalf("空配置应使用默认值，得到 %+v", got)
 	}
-	if got := configuredRule(config.RateLimitRuleConfig{PerMinute: 90, Burst: 12}, 120, 30); got != (rateRule{perMinute: 90, burst: 12}) {
+	if got := configuredRule(config.RateLimitRuleConfig{PerMinute: 90}, 120); got != (rateRule{perMinute: 90}) {
 		t.Fatalf("显式配置应被保留，得到 %+v", got)
 	}
 }
 
 func TestRateLimiterSplitsPlayAndCoverDefaults(t *testing.T) {
 	limiter := NewRateLimiter(nil, config.RateLimitConfig{})
-	if limiter.mediaURL != (rateRule{perMinute: defaultMediaURLPerMinute, burst: defaultMediaURLBurst}) {
+	if limiter.mediaURL != (rateRule{perMinute: defaultMediaURLPerMinute}) {
 		t.Fatalf("播放额度应覆盖 Feed 连续滑动: %+v", limiter.mediaURL)
 	}
-	if limiter.mediaURL.perMinute != 120 || limiter.mediaURL.burst != 30 {
-		t.Fatalf("播放默认额度 = %+v, want 120/min burst 30", limiter.mediaURL)
+	if limiter.mediaURL.perMinute != 120 {
+		t.Fatalf("播放默认额度 = %+v, want 120/min", limiter.mediaURL)
 	}
-	if limiter.coverURL != (rateRule{perMinute: defaultCoverURLPerMinute, burst: defaultCoverURLBurst}) {
+	if limiter.coverURL != (rateRule{perMinute: defaultCoverURLPerMinute}) {
 		t.Fatalf("封面默认额度不正确: %+v", limiter.coverURL)
+	}
+	if limiter.partURL.perMinute != 600 {
+		t.Fatalf("分片 URL 默认额度不正确: %+v", limiter.partURL)
+	}
+	if low := NewRateLimiter(nil, config.RateLimitConfig{
+		UploadPartURL: config.RateLimitRuleConfig{PerMinute: 20},
+	}); low.partURL.perMinute != partURLMinimumLimit {
+		t.Fatalf("分片 URL 额度应至少覆盖单批 100 个 URL: %+v", low.partURL)
 	}
 }
 
@@ -58,7 +66,7 @@ func TestJSONArrayCostChargesItemCountAndRestoresRequestBody(t *testing.T) {
 	cases := []struct {
 		name string
 		body string
-		want float64
+		want int
 	}{
 		{name: "批量分片", body: `{"part_numbers":[1,2,3]}`, want: 3},
 		{name: "无效JSON仍计一次", body: `{`, want: 1},
@@ -97,7 +105,7 @@ func TestLimiterFailsOpenWhenRedisClientIsUnavailable(t *testing.T) {
 }
 
 // 该集成测试只使用专用测试 Redis 的 DB 15；未设置地址时默认跳过，避免触碰开发数据。
-func TestTokenBucketScriptChecksAllBucketsAtomically(t *testing.T) {
+func TestSlidingWindowScriptChecksAllBucketsAtomically(t *testing.T) {
 	client := testRateLimitRedis(t)
 	ctx := context.Background()
 	prefix := fmt.Sprintf("test:ratelimit:%d", time.Now().UnixNano())
@@ -108,42 +116,81 @@ func TestTokenBucketScriptChecksAllBucketsAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取 Redis 时间: %v", err)
 	}
-	now := float64(serverTime.UnixNano()) / float64(time.Second)
-	if err := client.HSet(ctx, firstKey, "tokens", "1", "updated_at", fmt.Sprintf("%.8f", now)).Err(); err != nil {
-		t.Fatalf("准备第一个令牌桶: %v", err)
+	nowMs := float64(serverTime.UnixMilli())
+	if err := client.ZAdd(ctx, firstKey, redis.Z{Score: nowMs, Member: "seed-first"}).Err(); err != nil {
+		t.Fatalf("准备第一个滑动窗口: %v", err)
 	}
-	if err := client.HSet(ctx, secondKey, "tokens", "0", "updated_at", fmt.Sprintf("%.8f", now)).Err(); err != nil {
-		t.Fatalf("准备第二个令牌桶: %v", err)
+	if err := client.ZAdd(ctx, secondKey,
+		redis.Z{Score: nowMs, Member: "seed-second-1"},
+		redis.Z{Score: nowMs, Member: "seed-second-2"},
+	).Err(); err != nil {
+		t.Fatalf("准备第二个滑动窗口: %v", err)
 	}
 
-	result, err := client.Eval(ctx, tokenBucketScript, []string{firstKey, secondKey},
-		1, 1, 1, 60000,
-		1, 1, 1, 60000,
+	result, err := client.Eval(ctx, slidingWindowScript, []string{firstKey, secondKey},
+		"test-request-rejected",
+		2, 60000, 1,
+		2, 60000, 1,
 	).Slice()
 	if err != nil {
-		t.Fatalf("执行多桶扣额脚本: %v", err)
+		t.Fatalf("执行滑动窗口检查脚本: %v", err)
 	}
 	if len(result) != 2 {
 		t.Fatalf("脚本返回值长度 = %d，期望 2", len(result))
 	}
 	allowed, ok := redisInt64(result[0])
 	if !ok || allowed != 0 {
-		t.Fatalf("第二个桶不足时应拒绝请求，返回值 = %#v", result)
+		t.Fatalf("第二个窗口已满时应拒绝请求，返回值 = %#v", result)
 	}
-	firstTokens, err := client.HGet(ctx, firstKey, "tokens").Float64()
+	if retryAfter, ok := redisInt64(result[1]); !ok || retryAfter <= 0 {
+		t.Fatalf("拒绝请求应返回正数重试秒数，返回值 = %#v", result)
+	}
+	firstCount, err := client.ZCard(ctx, firstKey).Result()
 	if err != nil {
-		t.Fatalf("读取第一个令牌桶: %v", err)
+		t.Fatalf("读取第一个滑动窗口: %v", err)
 	}
-	if firstTokens != 1 {
-		t.Fatalf("拒绝请求时第一个桶不应被扣除，剩余令牌 = %v", firstTokens)
+	if firstCount != 1 {
+		t.Fatalf("拒绝请求时第一个窗口不应被写入新记录，当前数量 = %d", firstCount)
 	}
 }
 
-func TestTokenBucketMiddlewareReturns429AndRetryAfter(t *testing.T) {
+func TestSlidingWindowScriptDropsExpiredEntries(t *testing.T) {
+	client := testRateLimitRedis(t)
+	ctx := context.Background()
+	key := fmt.Sprintf("test:ratelimit:%d:expired", time.Now().UnixNano())
+	t.Cleanup(func() { _ = client.Del(ctx, key).Err() })
+
+	serverTime, err := client.Time(ctx).Result()
+	if err != nil {
+		t.Fatalf("读取 Redis 时间: %v", err)
+	}
+	nowMs := serverTime.UnixMilli()
+	if err := client.ZAdd(ctx, key,
+		redis.Z{Score: float64(nowMs - 61000), Member: "expired"},
+		redis.Z{Score: float64(nowMs), Member: "recent"},
+	).Err(); err != nil {
+		t.Fatalf("准备滑动窗口记录: %v", err)
+	}
+
+	result, err := client.Eval(ctx, slidingWindowScript, []string{key},
+		"test-request-allowed", 2, 60000, 1).Slice()
+	if err != nil {
+		t.Fatalf("执行滑动窗口检查脚本: %v", err)
+	}
+	allowed, ok := redisInt64(result[0])
+	if !ok || allowed != 1 {
+		t.Fatalf("窗口外的旧记录应被清理后放行，返回值 = %#v", result)
+	}
+	if count, err := client.ZCard(ctx, key).Result(); err != nil || count != 2 {
+		t.Fatalf("窗口内应保留 recent 和新请求两条记录，count=%d err=%v", count, err)
+	}
+}
+
+func TestSlidingWindowMiddlewareReturns429AndRetryAfter(t *testing.T) {
 	client := testRateLimitRedis(t)
 	gin.SetMode(gin.TestMode)
 	limiter := NewRateLimiter(client, config.RateLimitConfig{
-		GlobalIP: config.RateLimitRuleConfig{PerMinute: 1, Burst: 1},
+		GlobalIP: config.RateLimitRuleConfig{PerMinute: 1},
 	})
 	engine := gin.New()
 	engine.Use(limiter.GlobalIP())
