@@ -54,13 +54,13 @@ func (h *FeedHandler) respondError(c *gin.Context, err error) {
 // 路由路径注册
 func RegisterRoutes(rg *gin.RouterGroup, h *FeedHandler, auth, optionalAuth gin.HandlerFunc, ratelimiter *web.RateLimiter) {
 	// 实时热榜允许匿名访问；可选鉴权只用于提供登录用户状态。
-	rg.GET("/hot", ratelimiter.PublicRead("feed:hot"), optionalAuth, h.Hot)
+	rg.GET("/hot", ratelimiter.PublicRead(), optionalAuth, h.Hot)
 	// 关注流需要登录才能看
-	rg.GET("/following", auth, ratelimiter.UserRead("feed:following"), h.Following)
+	rg.GET("/following", auth, ratelimiter.UserRead(), h.Following)
 	// 收藏流是当前用户的私有列表
-	rg.GET("/favorites", auth, ratelimiter.UserRead("feed:favorites"), h.Favorites)
+	rg.GET("/favorites", auth, ratelimiter.UserRead(), h.Favorites)
 	// 推荐流同样需要登录：兴趣信号依赖当前用户
-	rg.GET("/recommend", auth, ratelimiter.UserRead("feed:recommend"), h.Recommend)
+	rg.GET("/recommend", auth, ratelimiter.UserRead(), h.Recommend)
 }
 
 // api部分

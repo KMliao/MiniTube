@@ -43,21 +43,21 @@ func parseID(c *gin.Context) (int64, bool) {
 func RegisteredRoutes(rg *gin.RouterGroup, h *InteractionHandler, auth gin.HandlerFunc, ratelimiter *web.RateLimiter) {
 	// 鉴权部分
 	// 给视频点赞
-	rg.POST("/videos/:id/like", auth, ratelimiter.UserWrite("interaction:like"), h.Like)
+	rg.POST("/videos/:id/like", auth, ratelimiter.UserWrite(), h.Like)
 	// 给视频取消点赞
-	rg.DELETE("/videos/:id/like", auth, ratelimiter.UserWrite("interaction:unlike"), h.Unlike)
+	rg.DELETE("/videos/:id/like", auth, ratelimiter.UserWrite(), h.Unlike)
 	// 收藏/取消收藏
-	rg.POST("/videos/:id/favorite", auth, ratelimiter.UserWrite("interaction:favorite"), h.Favorite)
-	rg.DELETE("/videos/:id/favorite", auth, ratelimiter.UserWrite("interaction:unfavorite"), h.Unfavorite)
+	rg.POST("/videos/:id/favorite", auth, ratelimiter.UserWrite(), h.Favorite)
+	rg.DELETE("/videos/:id/favorite", auth, ratelimiter.UserWrite(), h.Unfavorite)
 	// 给视频发评论
-	rg.POST("/videos/:id/comments", auth, ratelimiter.UserWrite("interaction:add_comment"), h.AddComment)
+	rg.POST("/videos/:id/comments", auth, ratelimiter.UserWrite(), h.AddComment)
 	// 关注某人
-	rg.POST("/users/:id/follow", auth, ratelimiter.UserWrite("interaction:follow"), h.Follow)
+	rg.POST("/users/:id/follow", auth, ratelimiter.UserWrite(), h.Follow)
 	// 取关某人
-	rg.DELETE("/users/:id/follow", auth, ratelimiter.UserWrite("interaction:unfollow"), h.Unfollow)
+	rg.DELETE("/users/:id/follow", auth, ratelimiter.UserWrite(), h.Unfollow)
 	// 公开部分
 	// 获取视频评论分页数据
-	rg.GET("/videos/:id/comments", ratelimiter.PublicRead("interaction:video_comments"), h.ListComments)
+	rg.GET("/videos/:id/comments", ratelimiter.PublicRead(), h.ListComments)
 
 }
 

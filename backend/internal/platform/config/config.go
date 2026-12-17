@@ -97,24 +97,14 @@ type RateLimitRuleConfig struct {
 	PerMinute int `mapstructure:"per_minute"`
 }
 
-// RateLimitConfig 按流量来源、身份和操作成本配置多级限流。
+// RateLimitConfig 压缩为五类窗口：全局 IP 兜底、公开接口 IP、认证 IP、登录用户读、登录用户写。
+// 上传创建/完成并入用户写窗口，分片 URL 按分片数量计入同一个写窗口。
 type RateLimitConfig struct {
-	GlobalIP       RateLimitRuleConfig `mapstructure:"global_ip"`
-	PublicIP       RateLimitRuleConfig `mapstructure:"public_ip"`
-	PublicRoute    RateLimitRuleConfig `mapstructure:"public_route"`
-	UserRead       RateLimitRuleConfig `mapstructure:"user_read"`
-	UserReadRoute  RateLimitRuleConfig `mapstructure:"user_read_route"`
-	UserWrite      RateLimitRuleConfig `mapstructure:"user_write"`
-	UserWriteRoute RateLimitRuleConfig `mapstructure:"user_write_route"`
-	AuthAttempt    RateLimitRuleConfig `mapstructure:"auth_attempt"`
-	AuthRoute      RateLimitRuleConfig `mapstructure:"auth_route"`
-	UploadCreate   RateLimitRuleConfig `mapstructure:"upload_create"`
-	UploadPartURL  RateLimitRuleConfig `mapstructure:"upload_part_url"`
-	UploadComplete RateLimitRuleConfig `mapstructure:"upload_complete"`
-	MediaURL       RateLimitRuleConfig `mapstructure:"media_url"`
-	// CoverURL 只限制封面临时 URL 的签发。封面是小图，和视频播放的带宽成本不同，
-	// 因此单独使用更宽松的额度，避免收藏页/网格页批量加载封面时被 30/min 卡住。
-	CoverURL RateLimitRuleConfig `mapstructure:"cover_url"`
+	GlobalIP    RateLimitRuleConfig `mapstructure:"global_ip"`
+	PublicIP    RateLimitRuleConfig `mapstructure:"public_ip"`
+	AuthAttempt RateLimitRuleConfig `mapstructure:"auth_attempt"`
+	UserRead    RateLimitRuleConfig `mapstructure:"user_read"`
+	UserWrite   RateLimitRuleConfig `mapstructure:"user_write"`
 }
 
 // Feed流相关配置：热榜重建周期和关注流推拉结合阈值。
@@ -191,21 +181,11 @@ func Load() (*Config, error) {
 	v.SetDefault("redis.db", 0)
 	v.SetDefault("cache.video_ttl", "10m")
 	v.SetDefault("cache.not_found_ttl", "30s")
-	v.SetDefault("ratelimit.global_ip.per_minute", 1800)
-	v.SetDefault("ratelimit.public_ip.per_minute", 180)
-	v.SetDefault("ratelimit.public_route.per_minute", 120)
-	v.SetDefault("ratelimit.user_read.per_minute", 240)
-	v.SetDefault("ratelimit.user_read_route.per_minute", 120)
-	v.SetDefault("ratelimit.user_write.per_minute", 60)
-	v.SetDefault("ratelimit.user_write_route.per_minute", 30)
-	v.SetDefault("ratelimit.auth_attempt.per_minute", 10)
-	v.SetDefault("ratelimit.auth_route.per_minute", 6)
-	v.SetDefault("ratelimit.upload_create.per_minute", 6)
-	v.SetDefault("ratelimit.upload_part_url.per_minute", 600)
-	v.SetDefault("ratelimit.upload_complete.per_minute", 6)
-	// 播放 URL 额度覆盖 Feed 连续滑动和前后预加载；封面签发成本更低，额度更宽松。
-	v.SetDefault("ratelimit.media_url.per_minute", 120)
-	v.SetDefault("ratelimit.cover_url.per_minute", 600)
+	v.SetDefault("ratelimit.global_ip.per_minute", 6000)
+	v.SetDefault("ratelimit.public_ip.per_minute", 1200)
+	v.SetDefault("ratelimit.auth_attempt.per_minute", 20)
+	v.SetDefault("ratelimit.user_read.per_minute", 600)
+	v.SetDefault("ratelimit.user_write.per_minute", 300)
 	// 添加上Feed相关配置
 	v.SetDefault("feed.refresh_interval", "1m")
 	v.SetDefault("feed.fanout_threshold", 50)

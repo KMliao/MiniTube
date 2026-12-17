@@ -76,28 +76,27 @@ func RegisteredRoutes(rg *gin.RouterGroup, h *VideoHandler, auth gin.HandlerFunc
 		owned := rg.Group("", auth)
 		{
 			// 个人视频列表只暴露登录用户自己的 ready 视频。
-			owned.GET("/mine/ready", ratelimiter.UserRead("video:mine_ready"), h.ListMyReadyVideos)
+			owned.GET("/mine/ready", ratelimiter.UserRead(), h.ListMyReadyVideos)
 			// 上传和转码进度只对任务所有者开放，并携带恢复上传所需的文件元数据。
-			owned.GET("/mine/tasks", ratelimiter.UserRead("video:mine_tasks"), h.ListMyTasks)
+			owned.GET("/mine/tasks", ratelimiter.UserRead(), h.ListMyTasks)
 			// 动作由请求表示，而不是写在URL中
 			// 插入一个视频并创建上传任务
-			owned.POST("/upload", ratelimiter.UserUploadCreate(), h.CreateUpload)
-			// 批量申请视频分片直传URL
+			owned.POST("/upload", ratelimiter.UserWrite(), h.CreateUpload)
+			// 批量申请视频分片直传URL，按分片数量消耗用户写窗口额度
 			owned.POST("/:id/parts/urls", ratelimiter.UserPartURL(), h.CreateUploadPartURLs)
 			// 查看已完成的上传分片
-			owned.GET("/:id/parts", ratelimiter.UserRead("video:upload_parts"), h.ListUploadedParts)
+			owned.GET("/:id/parts", ratelimiter.UserRead(), h.ListUploadedParts)
 			// 申请完成上传任务
-			owned.POST("/:id/complete", ratelimiter.UserUploadComplete(), h.CompleteUpload)
+			owned.POST("/:id/complete", ratelimiter.UserWrite(), h.CompleteUpload)
 			// 更新一个视频，注意，用:id匹配一个路径参数
-			owned.PATCH("/:id", ratelimiter.UserWrite("video:update"), h.Update)
+			owned.PATCH("/:id", ratelimiter.UserWrite(), h.Update)
 		}
-		// 这里就是公开部分，直接挂方法
+		// 这里就是公开部分，直接挂方法；播放和封面临时 URL 共用公开 IP 窗口。
 		// 单个视频用路径参数，没有路径参数说明请求一页视频
-		rg.GET("/:id", ratelimiter.PublicRead("video:detail"), h.Get)
-		rg.GET("/", ratelimiter.PublicRead("video:list"), h.List)
-		rg.GET("/:id/play", ratelimiter.PublicMedia("video:play"), h.Play)
-		// 封面是小图，使用独立额度，避免网格页批量加载时挤占视频播放额度。
-		rg.GET("/:id/cover", ratelimiter.PublicCover("video:cover"), h.Cover)
+		rg.GET("/:id", ratelimiter.PublicRead(), h.Get)
+		rg.GET("/", ratelimiter.PublicRead(), h.List)
+		rg.GET("/:id/play", ratelimiter.PublicRead(), h.Play)
+		rg.GET("/:id/cover", ratelimiter.PublicRead(), h.Cover)
 	}
 }
 

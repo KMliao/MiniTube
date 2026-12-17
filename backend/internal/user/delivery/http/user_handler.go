@@ -51,14 +51,14 @@ func (h *UserHandler) respondError(c *gin.Context, err error) {
 // 新增RegisteredRoutes，把原来在路由绑定路径/挂载中间件的逻辑都放在handler中完成，路由只需调用函数，起到一个瘦身的作用
 // 传入 分组对象 + handler对象 + 还有中间件，就像以前的路由中一样定义路径
 func RegisteredRoutes(rg *gin.RouterGroup, h *UserHandler, auth gin.HandlerFunc, ratelimiter *web.RateLimiter) {
-	rg.POST("/register", ratelimiter.AuthAttempt("user:register"), h.Register)
-	rg.POST("/login", ratelimiter.AuthAttempt("user:login"), h.Login)
+	rg.POST("/register", ratelimiter.AuthAttempt(), h.Register)
+	rg.POST("/login", ratelimiter.AuthAttempt(), h.Login)
 	// 下面是需要鉴权中间件的, 路由级中间件手动挂载
-	rg.GET("/getme", auth, ratelimiter.UserRead("user:get_me"), h.GetMe)
+	rg.GET("/getme", auth, ratelimiter.UserRead(), h.GetMe)
 	// 关注列表属于当前用户的私有关系数据，要求登录，并在静态路由之前注册以避开 /:id。
-	rg.GET("/following", auth, ratelimiter.UserRead("user:following"), h.ListFollowing)
+	rg.GET("/following", auth, ratelimiter.UserRead(), h.ListFollowing)
 	// 视频对象只带作者ID，前端据此查询公开用户资料；该接口不要求登录。
-	rg.GET("/:id", ratelimiter.PublicRead("user:profile"), h.GetByID)
+	rg.GET("/:id", ratelimiter.PublicRead(), h.GetByID)
 }
 
 // 注册，流程是 绑定->调service对应服务->返回响应，内部需要用到dto中的请求/响应体/统一错误响应

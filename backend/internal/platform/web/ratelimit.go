@@ -19,39 +19,29 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// slidingWindowScript 在 Redis 中用 ZSET 实现精确滑动窗口限流。
-// 每个请求按消耗额度写入若干日志成员，score 为 Redis 服务器时间毫秒戳；
-// 先清理窗口外的旧记录，再检查所有额度，任意一个超限都不会给任何桶写入新记录。
+// slidingWindowScript 在 Redis 中用单个 ZSET 实现精确滑动窗口限流。
+// 每次请求先清理窗口外的旧成员并统计当前数量；满足额度才按成本写入新成员并刷新 TTL。
+// 因为每个窗口只做一次检查和一次写入，脚本比多桶原子检查更短，也更容易排查。
 const slidingWindowScript = `
 local clock = redis.call('TIME')
 local now_ms = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local key = KEYS[1]
 local request_id = ARGV[1]
-local states = {}
+local limit = tonumber(ARGV[2])
+local window_ms = tonumber(ARGV[3])
+local cost = tonumber(ARGV[4])
+
+redis.call('ZREMRANGEBYSCORE', key, '-inf', '(' .. string.format('%d', now_ms - window_ms))
+local current = redis.call('ZCARD', key)
+
 local retry_after_ms = 0
-
-for i, key in ipairs(KEYS) do
-	local arg = 2 + (i - 1) * 3
-	local limit = tonumber(ARGV[arg])
-	local window_ms = tonumber(ARGV[arg + 1])
-	local cost = tonumber(ARGV[arg + 2])
-	local cutoff = now_ms - window_ms
-	redis.call('ZREMRANGEBYSCORE', key, '-inf', '(' .. string.format('%d', cutoff))
-	local current = redis.call('ZCARD', key)
-
-	if cost > limit then
-		if window_ms > retry_after_ms then
-			retry_after_ms = window_ms
-		end
-	elseif current + cost > limit then
-		local need = current + cost - limit
-		local oldest = redis.call('ZRANGE', key, 0, need - 1, 'WITHSCORES')
-		local expire_at = tonumber(oldest[#oldest]) or now_ms
-		local wait = expire_at + window_ms - now_ms
-		if wait > retry_after_ms then
-			retry_after_ms = wait
-		end
-	end
-	table.insert(states, {key, cost, window_ms})
+if cost > limit then
+	retry_after_ms = window_ms
+elseif current + cost > limit then
+	local need = current + cost - limit
+	local oldest = redis.call('ZRANGE', key, 0, need - 1, 'WITHSCORES')
+	local expire_at = tonumber(oldest[#oldest]) or now_ms
+	retry_after_ms = expire_at + window_ms - now_ms
 end
 
 if retry_after_ms > 0 then
@@ -62,37 +52,23 @@ if retry_after_ms > 0 then
 	return {0, retry_after}
 end
 
-for i, state in ipairs(states) do
-	local key = state[1]
-	local cost = state[2]
-	local window_ms = state[3]
-	for j = 0, cost - 1 do
-		redis.call('ZADD', key, now_ms, request_id .. ':' .. i .. ':' .. j)
-	end
-	redis.call('PEXPIRE', key, window_ms + 1000)
+for j = 0, cost - 1 do
+	redis.call('ZADD', key, now_ms, request_id .. ':' .. j)
 end
+redis.call('PEXPIRE', key, window_ms + 1000)
 return {1, 0}
 `
 
 const (
-	defaultGlobalIPPerMinute       = 1800
-	defaultPublicIPPerMinute       = 180
-	defaultPublicRoutePerMinute    = 120
-	defaultUserReadPerMinute       = 240
-	defaultUserReadRoutePerMinute  = 120
-	defaultUserWritePerMinute      = 60
-	defaultUserWriteRoutePerMinute = 30
-	defaultAuthPerMinute           = 10
-	defaultAuthRoutePerMinute      = 6
-	defaultUploadPerMinute         = 6
-	defaultPartURLPerMinute        = 600
-	defaultCompletePerMinute       = 6
-	// Feed 滑动会预加载当前项前后内容，播放 URL 额度需要覆盖短时间连续翻页。
-	defaultMediaURLPerMinute = 120
-	defaultCoverURLPerMinute = 600
-	maxWeightedRequestBody   = 8 * 1024
-	partURLMinimumLimit      = 100
-	rateWindow               = time.Minute
+	// 压缩为五类窗口：全局 IP、公开 IP、认证 IP、登录用户读、登录用户写。
+	defaultGlobalIPPerMinute  = 6000
+	defaultPublicIPPerMinute  = 1200
+	defaultAuthPerMinute      = 20
+	defaultUserReadPerMinute  = 600
+	defaultUserWritePerMinute = 300
+	maxWeightedRequestBody    = 8 * 1024
+	partURLMinimumLimit       = 100
+	rateWindow                = time.Minute
 )
 
 type rateRule struct {
@@ -105,53 +81,35 @@ type windowBucket struct {
 	cost int
 }
 
-// RateLimiter 提供全局 IP 兜底、公开接口 IP 限流和登录用户读写限流。
+// RateLimiter 提供全局 IP 兜底、公开接口 IP、认证 IP 和登录用户读写限流。
 type RateLimiter struct {
 	rdb *redis.Client
 
 	instanceID string
 	requestSeq atomic.Uint64
 
-	globalIP       rateRule
-	publicIP       rateRule
-	publicRoute    rateRule
-	userRead       rateRule
-	userReadRoute  rateRule
-	userWrite      rateRule
-	userWriteRoute rateRule
-	authAttempt    rateRule
-	authRoute      rateRule
-	uploadCreate   rateRule
-	partURL        rateRule
-	uploadComplete rateRule
-	mediaURL       rateRule
-	coverURL       rateRule
+	globalIP    rateRule
+	publicIP    rateRule
+	authAttempt rateRule
+	userRead    rateRule
+	userWrite   rateRule
 }
 
-// NewRateLimiter 根据配置创建分层限流器；缺失或非正数配置会使用代码中的安全默认值。
+// NewRateLimiter 根据配置创建限流器；缺失或非正数配置会使用代码中的安全默认值。
 func NewRateLimiter(rdb *redis.Client, cfg config.RateLimitConfig) *RateLimiter {
-	partURLRule := configuredRule(cfg.UploadPartURL, defaultPartURLPerMinute)
-	// application 单次最多签发 100 个分片 URL，因此窗口额度至少要覆盖一个合法批次。
-	if partURLRule.perMinute < partURLMinimumLimit {
-		partURLRule.perMinute = partURLMinimumLimit
+	userWriteRule := configuredRule(cfg.UserWrite, defaultUserWritePerMinute)
+	// 一次分片 URL 批量最多 100 个分片，写窗口至少要覆盖一个合法批次。
+	if userWriteRule.perMinute < partURLMinimumLimit {
+		userWriteRule.perMinute = partURLMinimumLimit
 	}
 	return &RateLimiter{
-		rdb:            rdb,
-		instanceID:     newRateLimiterInstanceID(),
-		globalIP:       configuredRule(cfg.GlobalIP, defaultGlobalIPPerMinute),
-		publicIP:       configuredRule(cfg.PublicIP, defaultPublicIPPerMinute),
-		publicRoute:    configuredRule(cfg.PublicRoute, defaultPublicRoutePerMinute),
-		userRead:       configuredRule(cfg.UserRead, defaultUserReadPerMinute),
-		userReadRoute:  configuredRule(cfg.UserReadRoute, defaultUserReadRoutePerMinute),
-		userWrite:      configuredRule(cfg.UserWrite, defaultUserWritePerMinute),
-		userWriteRoute: configuredRule(cfg.UserWriteRoute, defaultUserWriteRoutePerMinute),
-		authAttempt:    configuredRule(cfg.AuthAttempt, defaultAuthPerMinute),
-		authRoute:      configuredRule(cfg.AuthRoute, defaultAuthRoutePerMinute),
-		uploadCreate:   configuredRule(cfg.UploadCreate, defaultUploadPerMinute),
-		partURL:        partURLRule,
-		uploadComplete: configuredRule(cfg.UploadComplete, defaultCompletePerMinute),
-		mediaURL:       configuredRule(cfg.MediaURL, defaultMediaURLPerMinute),
-		coverURL:       configuredRule(cfg.CoverURL, defaultCoverURLPerMinute),
+		rdb:         rdb,
+		instanceID:  newRateLimiterInstanceID(),
+		globalIP:    configuredRule(cfg.GlobalIP, defaultGlobalIPPerMinute),
+		publicIP:    configuredRule(cfg.PublicIP, defaultPublicIPPerMinute),
+		authAttempt: configuredRule(cfg.AuthAttempt, defaultAuthPerMinute),
+		userRead:    configuredRule(cfg.UserRead, defaultUserReadPerMinute),
+		userWrite:   userWriteRule,
 	}
 }
 
@@ -175,89 +133,47 @@ func configuredRule(cfg config.RateLimitRuleConfig, defaultPerMinute int) rateRu
 	return rateRule{perMinute: perMinute}
 }
 
-// GlobalIP 按客户端 IP 统计所有 API 请求，作为阻挡异常洪峰的最后一道兜底。
+// GlobalIP 按客户端 IP 统计所有 API 请求，作为阻挡异常洪峰的高阈值兜底。
 func (l *RateLimiter) GlobalIP() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ip := c.ClientIP()
-		l.enforce(c, "ip", "global", []windowBucket{l.bucket("ip", ip, "global", l.globalIP, 1)})
+		l.enforce(c, "ip", "global", l.bucket("ip", ip, "global", l.globalIP, 1))
 	}
 }
 
-// PublicRead 对公开读接口同时设置 IP 总额度和稳定路由额度。
-func (l *RateLimiter) PublicRead(route string) gin.HandlerFunc {
+// PublicRead 对公开接口按 IP 使用同一个窗口，包含热榜、详情、评论、播放和封面临时 URL。
+// 这些请求共同消耗公开额度，数值已覆盖 Feed 预加载和封面网格的正常峰值。
+func (l *RateLimiter) PublicRead() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ip := c.ClientIP()
-		buckets := []windowBucket{
-			l.bucket("ip", ip, "public:all", l.publicIP, 1),
-			l.bucket("ip", ip, "public:"+route, l.publicRoute, 1),
-		}
-		l.enforce(c, "ip", route, buckets)
+		l.enforce(c, "ip", "public", l.bucket("ip", ip, "public", l.publicIP, 1))
 	}
 }
 
-// PublicMedia 对播放 URL 设置较低的独立额度，并继续受公开 IP 总额度约束。
-// 播放会消耗对象存储带宽，和封面签发 URL 的成本不同，所以不共用额度。
-func (l *RateLimiter) PublicMedia(route string) gin.HandlerFunc {
+// AuthAttempt 按 IP 限制注册和登录尝试，两个入口共用同一个认证窗口。
+func (l *RateLimiter) AuthAttempt() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ip := c.ClientIP()
-		buckets := []windowBucket{
-			l.bucket("ip", ip, "public:all", l.publicIP, 1),
-			l.bucket("ip", ip, "media:"+route, l.mediaURL, 1),
-		}
-		l.enforce(c, "ip", route, buckets)
+		l.enforce(c, "ip", "auth", l.bucket("ip", ip, "auth", l.authAttempt, 1))
 	}
 }
 
-// PublicCover 单独限制封面临时 URL 的签发。
-// 封面是小图，签发 URL 本身只做本地 HMAC；不需要和视频播放共享 30/min 的低额度。
-// 全站 IP 兜底仍由 GlobalIP 中间件负责，因此这里只保留封面专属桶。
-func (l *RateLimiter) PublicCover(route string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		ip := c.ClientIP()
-		l.enforce(c, "ip", route, []windowBucket{
-			l.bucket("ip", ip, "cover:"+route, l.coverURL, 1),
-		})
-	}
+// UserRead 在鉴权之后按用户统计读请求；同一账号换 IP 仍共享额度。
+func (l *RateLimiter) UserRead() gin.HandlerFunc {
+	return l.userScoped("read", l.userRead, func(*gin.Context) int { return 1 })
 }
 
-// AuthAttempt 按 IP 限制注册和登录尝试；路由分桶避免注册与登录互相消耗专属额度。
-func (l *RateLimiter) AuthAttempt(route string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		ip := c.ClientIP()
-		buckets := []windowBucket{
-			l.bucket("ip", ip, "auth:all", l.authAttempt, 1),
-			l.bucket("ip", ip, "auth:"+route, l.authRoute, 1),
-		}
-		l.enforce(c, "ip", route, buckets)
-	}
+// UserWrite 在鉴权之后按用户统计写请求，点赞、评论、关注和上传共用同一个写窗口。
+func (l *RateLimiter) UserWrite() gin.HandlerFunc {
+	return l.userScoped("write", l.userWrite, func(*gin.Context) int { return 1 })
 }
 
-// UserRead 在鉴权之后按用户统计读请求，并额外限制每个稳定路由的调用频率。
-func (l *RateLimiter) UserRead(route string) gin.HandlerFunc {
-	return l.userScoped(route, "read:all", l.userRead, l.userReadRoute, func(*gin.Context) int { return 1 })
-}
-
-// UserWrite 同时受用户级写操作总额度和单个操作额度约束，换接口也不能绕过总额度。
-func (l *RateLimiter) UserWrite(route string) gin.HandlerFunc {
-	return l.userScoped(route, "write:all", l.userWrite, l.userWriteRoute, func(*gin.Context) int { return 1 })
-}
-
-// UserUploadCreate 限制创建上传任务，避免大量创建对象和存储会话。
-func (l *RateLimiter) UserUploadCreate() gin.HandlerFunc {
-	return l.userScoped("video:upload:create", "write:all", l.userWrite, l.uploadCreate, func(*gin.Context) int { return 1 })
-}
-
-// UserPartURL 按请求体中的 part_numbers 数量计费，签发 50 个 URL 会消耗 50 个窗口额度。
+// UserPartURL 按请求体中的 part_numbers 数量计费，签发 50 个 URL 消耗 50 个写窗口额度。
 func (l *RateLimiter) UserPartURL() gin.HandlerFunc {
-	return l.userScoped("video:upload:part_urls", "write:all", l.userWrite, l.partURL, jsonArrayCost("part_numbers", 100))
+	return l.userScoped("write", l.userWrite, jsonArrayCost("part_numbers", 100))
 }
 
-// UserUploadComplete 限制完成上传操作，避免高成本对象存储合并请求被重复触发。
-func (l *RateLimiter) UserUploadComplete() gin.HandlerFunc {
-	return l.userScoped("video:upload:complete", "write:all", l.userWrite, l.uploadComplete, func(*gin.Context) int { return 1 })
-}
-
-func (l *RateLimiter) userScoped(route, aggregateName string, aggregateRule, routeRule rateRule, cost func(*gin.Context) int) gin.HandlerFunc {
+func (l *RateLimiter) userScoped(name string, rule rateRule, cost func(*gin.Context) int) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		userID, ok := UserIDFrom(c)
 		if !ok {
@@ -265,11 +181,8 @@ func (l *RateLimiter) userScoped(route, aggregateName string, aggregateRule, rou
 			return
 		}
 		principal := strconv.FormatInt(userID, 10)
-		buckets := []windowBucket{
-			l.bucket("user", principal, aggregateName, aggregateRule, 1),
-			l.bucket("user", principal, route, routeRule, cost(c)),
-		}
-		l.enforce(c, "user", route, buckets)
+		bucket := l.bucket("user", principal, name, rule, cost(c))
+		l.enforce(c, "user", name, bucket)
 	}
 }
 
@@ -284,27 +197,23 @@ func (l *RateLimiter) bucket(scope, principal, name string, rule rateRule, cost 
 	}
 }
 
-func (l *RateLimiter) enforce(c *gin.Context, scope, route string, buckets []windowBucket) {
-	keys := make([]string, 0, len(buckets))
-	args := make([]any, 0, 1+len(buckets)*3)
-	args = append(args, l.nextRequestID())
-	for _, bucket := range buckets {
-		keys = append(keys, bucket.key)
-		args = append(args,
-			bucket.rule.perMinute,
-			rateWindow.Milliseconds(),
-			bucket.cost,
-		)
-	}
-
+func (l *RateLimiter) enforce(c *gin.Context, scope, route string, bucket windowBucket) {
 	if l.rdb == nil {
 		slog.WarnContext(c.Request.Context(), "Redis 客户端未初始化，暂时放行限流请求", "scope", scope, "route", route)
 		c.Next()
 		return
 	}
-	result, err := l.rdb.Eval(c.Request.Context(), slidingWindowScript, keys, args...).Slice()
+	result, err := l.rdb.Eval(
+		c.Request.Context(),
+		slidingWindowScript,
+		[]string{bucket.key},
+		l.nextRequestID(),
+		bucket.rule.perMinute,
+		rateWindow.Milliseconds(),
+		bucket.cost,
+	).Slice()
 	if err != nil {
-		// Redis 不可用时沿用项目当前的 fail-open 策略，避免限流依赖故障导致全站不可用。
+		// Redis 不可用时沿用 fail-open 策略，避免限流依赖故障导致全站不可用。
 		slog.WarnContext(c.Request.Context(), "执行限流检查失败，暂时放行请求", "scope", scope, "route", route, "error", err)
 		c.Next()
 		return
