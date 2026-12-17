@@ -129,11 +129,17 @@ func (s *InteractionService) Follow(ctx context.Context, followerID, followeeID 
 }
 
 // Unfollow 删除用户之间的关注关系。
-// 流程：幂等删除关注关系。
+// 流程：幂等删除关注关系；如果作者因此回落到低粉档，则回填其粉丝收件箱。
 func (s *InteractionService) Unfollow(ctx context.Context, followerID, followeeID int64) error {
 	// 1. 删除指定方向的关注关系；不存在的关系也按成功处理。
 	if err := s.repo.DeleteFollow(ctx, followerID, followeeID); err != nil {
 		return fmt.Errorf("删除关注关系 %d -> %d: %w", followerID, followeeID, err)
+	}
+	// 2. 高粉作者可能因为取关变成低粉档；回填该作者的 ready 视频，避免读路径分类切换后漏视频。
+	if s.followBackfiller != nil {
+		if err := s.followBackfiller.BackfillAuthorInboxes(ctx, followeeID); err != nil {
+			slog.Warn("取关后回填作者收件箱失败", "followee_id", followeeID, "error", err)
+		}
 	}
 	return nil
 }

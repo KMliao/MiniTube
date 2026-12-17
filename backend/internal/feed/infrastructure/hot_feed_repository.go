@@ -30,28 +30,27 @@ func NewHotFeedRepository(db *gorm.DB, rdb *redis.Client) *HotFeedRepository {
 	return &HotFeedRepository{db: db, rdb: rdb, keyPrefix: hotFeedKeyPrefix}
 }
 
-// ListPublishedCandidates 用于滚动热榜：视频必须 ready 且在发布时间窗口内。
-// 统计只聚合 [statStartDate, statEndDate] 的自然日，避免把生命周期数据混进窗口榜。
-func (r *HotFeedRepository) ListPublishedCandidates(ctx context.Context, publishedSince time.Time, statStartDate, statEndDate string, limit int) ([]domain.HotCandidate, error) {
+// ListPublishedCandidates 用于实时热榜：视频必须 ready 且发布在时间窗口内。
+// 候选本身都在窗口内，互动数据直接读取 video_stats 当前总数，不再维护按日统计表。
+func (r *HotFeedRepository) ListPublishedCandidates(ctx context.Context, publishedSince time.Time, limit int) ([]domain.HotCandidate, error) {
 	var candidates []domain.HotCandidate
 	err := r.db.WithContext(ctx).
 		Table("videos AS v").
 		Select(`
 			v.id AS video_id,
 			COALESCE(v.published_at, v.created_at) AS published_at,
-			COALESCE(SUM(d.view_count), 0) AS view_count,
-			COALESCE(SUM(d.like_add_count - d.like_remove_count), 0) AS like_count,
-			COALESCE(SUM(d.favorite_add_count - d.favorite_remove_count), 0) AS favorite_count,
-			COALESCE(SUM(d.comment_count), 0) AS comment_count`).
-		Joins("LEFT JOIN video_daily_stats AS d ON d.video_id = v.id AND d.stat_date BETWEEN ? AND ?", statStartDate, statEndDate).
+			COALESCE(s.view_count, 0) AS view_count,
+			COALESCE(s.like_count, 0) AS like_count,
+			COALESCE(s.favorite_count, 0) AS favorite_count,
+			COALESCE(s.comment_count, 0) AS comment_count`).
+		Joins("LEFT JOIN video_stats AS s ON s.video_id = v.id").
 		Where("v.status IN ?", domain.PublishedVideoStatuses).
 		Where("COALESCE(v.published_at, v.created_at) >= ?", publishedSince).
-		Group("v.id, v.published_at, v.created_at").
-		Order("v.id DESC").
+		Order("COALESCE(v.published_at, v.created_at) DESC, v.id DESC").
 		Limit(limit).
 		Scan(&candidates).Error
 	if err != nil {
-		return nil, fmt.Errorf("查询滚动热榜候选: %w", err)
+		return nil, fmt.Errorf("查询实时热榜候选: %w", err)
 	}
 	return candidates, nil
 }

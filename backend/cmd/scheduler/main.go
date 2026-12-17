@@ -82,6 +82,12 @@ func main() {
 	if err := feedStats.BackfillViewCounts(ctx); err != nil {
 		log.Warn("迁移旧浏览量到MySQL失败，稍后可通过重启重试", "error", err)
 	}
+	// 让存量 mock/已有视频符合当前按作者粉丝数划分的推拉模型：低粉作者的 ready 视频补齐到粉丝收件箱。
+	backfillCtx, cancelBackfill := context.WithTimeout(ctx, 30*time.Second)
+	if err := followingRepo.BackfillLowFanoutInboxes(backfillCtx); err != nil {
+		log.Warn("回填关注流收件箱失败，读路径仍可通过实时拉取兜底", "error", err)
+	}
+	cancelBackfill()
 	hotDone := application.StartHotFeedRefresh(ctx, feedSvc, cfg.Feed.RefreshInterval, log)
 	outboxDone := dispatcher.Run(ctx)
 	log.Info("后台调度服务启动", "hot_refresh_interval", cfg.Feed.RefreshInterval)

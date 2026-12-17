@@ -1,6 +1,5 @@
 // 视频浏览量的领域接口。
-// 浏览量最终写入 MySQL 的 video_stats / video_daily_stats 读模型，
-// 这样榜单可以按自然日聚合，Redis 只作为缓存和旧数据迁移来源。
+// 浏览量最终写入 MySQL 的 video_stats 当前统计读模型，供 Feed 和实时热榜批量读取。
 package domain
 
 import "context"

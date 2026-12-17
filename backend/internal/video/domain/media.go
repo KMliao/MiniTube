@@ -62,7 +62,7 @@ func (e *TranscodeClaimBusyError) Error() string {
 }
 
 // ReadyVideoFanout 在视频进入 ready 后执行关注流投递决策。
-// 实现方在成功写入粉丝收件箱后会把视频标记为 push；失败时视频保持 pull，由关注流实时拉取兜底。
+// 实现方按作者粉丝量决定是否写入粉丝收件箱；投递失败时读路径仍可实时拉取兜底。
 type ReadyVideoFanout interface {
 	PublishReadyVideo(ctx context.Context, videoID, authorID int64) error
 }

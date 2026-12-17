@@ -119,7 +119,7 @@ func (s *MediaService) ProcessJob(ctx context.Context, job domain.TranscodeJob) 
 	}
 	completed = true
 
-	// 6. 视频已经 ready，异步语义的关注流投递在此同步执行；失败只告警，视频默认仍是 pull 模式，不会丢。
+	// 6. 视频已经 ready，关注流投递在此同步执行；失败只告警，读路径仍可实时拉取兜底，不会丢。
 	if s.fanout != nil {
 		fanoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fanoutTimeout)
 		defer cancel()

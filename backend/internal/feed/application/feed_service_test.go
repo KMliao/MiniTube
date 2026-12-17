@@ -85,7 +85,7 @@ type feedTestHotRepository struct {
 	rebuilt   map[string][]domain.HotRankingEntry
 }
 
-func (f *feedTestHotRepository) ListPublishedCandidates(_ context.Context, _ time.Time, _, _ string, _ int) ([]domain.HotCandidate, error) {
+func (f *feedTestHotRepository) ListPublishedCandidates(_ context.Context, _ time.Time, _ int) ([]domain.HotCandidate, error) {
 	return append([]domain.HotCandidate(nil), f.published...), nil
 }
 

@@ -4,12 +4,11 @@ import (
 	"MiniTube/internal/interaction/domain"
 	"context"
 	"fmt"
-	"time"
 
 	"gorm.io/gorm"
 )
 
-// InteractionRepository 负责社交关系写模型，并在同一事务里维护 video_stats/video_daily_stats。
+// InteractionRepository 负责社交关系写模型，并在同一事务里维护 video_stats 当前统计读模型。
 // 读 Feed 时只读统计表；关系表仍用于 liked_by_me、关注列表和统计对账。
 type InteractionRepository struct {
 	db *gorm.DB
@@ -31,11 +30,7 @@ func (r *InteractionRepository) InsertLike(ctx context.Context, userID, videoID 
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		date := statsDate(time.Now())
-		if err := bumpVideoStats(tx, videoID, 1, 0, 0); err != nil {
-			return err
-		}
-		return bumpDailyStats(tx, date, videoID, 1, 0, 0, 0, 0)
+		return bumpVideoStats(tx, videoID, 1, 0, 0)
 	})
 	return err
 }
@@ -52,11 +47,7 @@ func (r *InteractionRepository) DeleteLike(ctx context.Context, userID, videoID 
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		date := statsDate(time.Now())
-		if err := bumpVideoStats(tx, videoID, -1, 0, 0); err != nil {
-			return err
-		}
-		return bumpDailyStats(tx, date, videoID, 0, 1, 0, 0, 0)
+		return bumpVideoStats(tx, videoID, -1, 0, 0)
 	})
 	return err
 }
@@ -85,11 +76,7 @@ func (r *InteractionRepository) InsertFavorite(ctx context.Context, userID, vide
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		date := statsDate(time.Now())
-		if err := bumpVideoStats(tx, videoID, 0, 1, 0); err != nil {
-			return err
-		}
-		return bumpDailyStats(tx, date, videoID, 0, 0, 1, 0, 0)
+		return bumpVideoStats(tx, videoID, 0, 1, 0)
 	})
 	return err
 }
@@ -106,11 +93,7 @@ func (r *InteractionRepository) DeleteFavorite(ctx context.Context, userID, vide
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		date := statsDate(time.Now())
-		if err := bumpVideoStats(tx, videoID, 0, -1, 0); err != nil {
-			return err
-		}
-		return bumpDailyStats(tx, date, videoID, 0, 0, 0, 1, 0)
+		return bumpVideoStats(tx, videoID, 0, -1, 0)
 	})
 	return err
 }
@@ -148,19 +131,14 @@ func (r *InteractionRepository) DeleteFollow(ctx context.Context, followerID, fo
 	return nil
 }
 
-// InsertComment 插入评论，并在同一事务中增加当前评论数和当天评论行为数。
+// InsertComment 插入评论，并在同一事务中增加当前评论数。
 func (r *InteractionRepository) InsertComment(ctx context.Context, c *domain.Comment) error {
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(c).Error; err != nil {
 			return fmt.Errorf("给视频%d插入用户%d的评论: %w", c.VideoID, c.UserID, err)
 		}
-		date := statsDate(time.Now())
-		if err := bumpVideoStats(tx, c.VideoID, 0, 0, 1); err != nil {
-			return err
-		}
-		return bumpDailyStats(tx, date, c.VideoID, 0, 0, 0, 0, 1)
+		return bumpVideoStats(tx, c.VideoID, 0, 0, 1)
 	})
-	return err
 }
 
 // ListComments 按评论 ID 倒序返回一页；多取一条由 application 判断 HasMore。

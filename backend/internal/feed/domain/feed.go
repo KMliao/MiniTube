@@ -52,22 +52,18 @@ type FeedVideoStatsStore interface {
 }
 
 // FollowingFeedRepository 按视频 ID 游标读取当前用户关注对象的 ready 视频。
-// 简单推拉结合：低粉作者视频从 Redis 收件箱读取，高粉作者和存量视频实时回源 MySQL。
+// 简单推拉结合：低粉作者视频从 Redis 收件箱读取，高粉作者按作者当前粉丝数实时回源 MySQL。
 type FollowingFeedRepository interface {
 	ListFollowing(ctx context.Context, followerID int64, cursor int64, limit int) ([]FeedVideo, error)
 }
 
 // FollowingFanoutPublisher 在视频转 ready 时按作者粉丝量决定推入粉丝收件箱还是保留拉模型路径。
-// BackfillFollow 在用户新关注作者时补齐该作者已经发布的推模型视频。
+// BackfillFollow 在用户新关注低粉作者时补齐历史视频；BackfillAuthorInboxes 在取关导致作者回落到低粉档时补齐粉丝收件箱。
 type FollowingFanoutPublisher interface {
 	PublishReadyVideo(ctx context.Context, videoID, authorID int64) error
 	BackfillFollow(ctx context.Context, followerID, followeeID int64) error
+	BackfillAuthorInboxes(ctx context.Context, authorID int64) error
 }
-
-const (
-	FeedDeliveryPush = "push"
-	FeedDeliveryPull = "pull"
-)
 
 // FavoriteFeedRepository 按收藏关系 ID 游标读取当前用户收藏的 ready 视频。
 // 游标使用 video_favorites.id，而不是 video.id，因为收藏时间与视频发布时间无关。
@@ -108,8 +104,8 @@ type HotItem struct {
 
 // HotFeedRepository 聚合热榜候选查询、排名快照读写和视频回填能力。
 type HotFeedRepository interface {
-	// ListPublishedCandidates 用于实时热榜：按发布时间筛选候选，同时读取统计窗口内的互动。
-	ListPublishedCandidates(ctx context.Context, publishedSince time.Time, statStartDate, statEndDate string, limit int) ([]HotCandidate, error)
+	// ListPublishedCandidates 用于实时热榜：按最近 24 小时发布时间筛选候选，并读取当前互动统计。
+	ListPublishedCandidates(ctx context.Context, publishedSince time.Time, limit int) ([]HotCandidate, error)
 	// Rebuild 用本次计算结果替换指定榜单。
 	Rebuild(ctx context.Context, board string, entries []HotRankingEntry) error
 	// Top 读取指定榜单。

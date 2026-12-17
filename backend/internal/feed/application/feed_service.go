@@ -20,9 +20,8 @@ const (
 	defaultFollowingPageSize = 20
 	maxFollowingPageSize     = 50
 
-	// 实时热榜的候选发布时间窗口。只让最近 24 小时发布的 ready 视频进入实时榜。
-	// 注意：互动统计目前按自然日聚合，因此分数统计窗口是近似的；
-	// 如果需要严格 24 小时统计，需要再增加小时级统计桶。
+	// 实时热榜的候选发布时间窗口。只让最近 24 小时发布的 ready 视频进入实时榜；
+	// 候选本身都在 24 小时内，直接读取 video_stats 当前互动总数即可覆盖其生命周期。
 	realtimeHotWindow = 24 * time.Hour
 	// 热榜单次刷新最多读取的候选视频数。
 	hotCandidateLimit = 1000
@@ -36,8 +35,6 @@ const (
 	// 推荐流默认页大小与允许的最大页大小。
 	defaultRecommendPageSize = 20
 	maxRecommendPageSize     = 50
-
-	chartDateLayout = "2006-01-02"
 )
 
 // FeedService 组合关注流、收藏流、热榜和个性化推荐所需的数据能力。
@@ -275,17 +272,10 @@ func (s *FeedService) RefreshHot(ctx context.Context) error {
 }
 
 // refreshRealtimeHot 用最近 24 小时发布且 ready 的视频计算滚动热榜。
-// 候选发布时间窗口是精确的 24 小时；互动统计受日桶精度限制，会读到
-// start/now 所在自然日的数据，因此分数是“24 小时候选 + 自然日近似统计”。
+// 候选视频都发布在 24 小时内，直接读取 video_stats 当前互动总数作为窗口统计。
 func (s *FeedService) refreshRealtimeHot(ctx context.Context, now time.Time) error {
 	start := now.Add(-realtimeHotWindow)
-	candidates, err := s.hot.ListPublishedCandidates(
-		ctx,
-		start,
-		start.Format(chartDateLayout),
-		now.Format(chartDateLayout),
-		hotCandidateLimit,
-	)
+	candidates, err := s.hot.ListPublishedCandidates(ctx, start, hotCandidateLimit)
 	if err != nil {
 		return fmt.Errorf("获取滚动热榜候选: %w", err)
 	}
