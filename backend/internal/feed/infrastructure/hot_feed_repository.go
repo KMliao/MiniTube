@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	// 榜单 key 形如 feed:hot:realtime、feed:hot:daily:2026-12-05、
-	// feed:hot:weekly:2026-W49。board 由 application 生成，infra 只负责加前缀。
+	// 当前只有实时热榜，榜单 key 形如 feed:hot:realtime。
+	// board 由 application 生成，infra 只负责加前缀。
 	hotFeedKeyPrefix          = "feed:hot:"
 	hotStatsSnapshotVersion   = 2
 	hotRankingMemberIDPadding = 20
@@ -52,34 +52,6 @@ func (r *HotFeedRepository) ListPublishedCandidates(ctx context.Context, publish
 		Scan(&candidates).Error
 	if err != nil {
 		return nil, fmt.Errorf("查询滚动热榜候选: %w", err)
-	}
-	return candidates, nil
-}
-
-// ListEngagedCandidates 用于自然日/自然周榜：候选是窗口内产生过互动的 ready 视频。
-// 先按一个近似活跃度排序截断候选，再由 application 用精确公式重新算分和排序。
-func (r *HotFeedRepository) ListEngagedCandidates(ctx context.Context, statStartDate, statEndDate string, limit int) ([]domain.HotCandidate, error) {
-	var candidates []domain.HotCandidate
-	err := r.db.WithContext(ctx).
-		Table("video_daily_stats AS d").
-		Select(`
-			v.id AS video_id,
-			COALESCE(v.published_at, v.created_at) AS published_at,
-			SUM(d.view_count) AS view_count,
-			SUM(d.like_add_count - d.like_remove_count) AS like_count,
-			SUM(d.favorite_add_count - d.favorite_remove_count) AS favorite_count,
-			SUM(d.comment_count) AS comment_count`).
-		Joins("JOIN videos AS v ON v.id = d.video_id").
-		Where("d.stat_date BETWEEN ? AND ?", statStartDate, statEndDate).
-		Where("v.status IN ?", domain.PublishedVideoStatuses).
-		Group("v.id, v.published_at, v.created_at").
-		Order(`
-			SUM(d.view_count + 2*d.like_add_count + 5*d.comment_count + 3*d.favorite_add_count) DESC,
-			v.id DESC`).
-		Limit(limit).
-		Scan(&candidates).Error
-	if err != nil {
-		return nil, fmt.Errorf("查询周期热榜候选: %w", err)
 	}
 	return candidates, nil
 }

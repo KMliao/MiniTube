@@ -69,8 +69,8 @@ type HotFeedItemResponse struct {
 	Score float64 `json:"score"`
 }
 
-// Hot流整个榜单所有视频的响应。
-// Board 区分实时/日榜/周榜，WindowStart/WindowEnd 让前端能展示榜单口径。
+// Hot流整个实时热榜的响应。
+// WindowStart/WindowEnd 给出最近 24 小时的时间窗口口径。
 type HotFeedResponse struct {
 	Feed        []HotFeedItemResponse `json:"feed"`
 	Board       string                `json:"board"`

@@ -51,10 +51,23 @@ type FeedVideoStatsStore interface {
 	FavoritedVideoIDs(ctx context.Context, userID int64, videoIDs []int64) (map[int64]struct{}, error)
 }
 
-// FollowingFeedRepository 按视频 ID 游标读取当前用户关注对象发布的视频。
+// FollowingFeedRepository 按视频 ID 游标读取当前用户关注对象的 ready 视频。
+// 简单推拉结合：低粉作者视频从 Redis 收件箱读取，高粉作者和存量视频实时回源 MySQL。
 type FollowingFeedRepository interface {
 	ListFollowing(ctx context.Context, followerID int64, cursor int64, limit int) ([]FeedVideo, error)
 }
+
+// FollowingFanoutPublisher 在视频转 ready 时按作者粉丝量决定推入粉丝收件箱还是保留拉模型路径。
+// BackfillFollow 在用户新关注作者时补齐该作者已经发布的推模型视频。
+type FollowingFanoutPublisher interface {
+	PublishReadyVideo(ctx context.Context, videoID, authorID int64) error
+	BackfillFollow(ctx context.Context, followerID, followeeID int64) error
+}
+
+const (
+	FeedDeliveryPush = "push"
+	FeedDeliveryPull = "pull"
+)
 
 // FavoriteFeedRepository 按收藏关系 ID 游标读取当前用户收藏的 ready 视频。
 // 游标使用 video_favorites.id，而不是 video.id，因为收藏时间与视频发布时间无关。
@@ -62,15 +75,10 @@ type FavoriteFeedRepository interface {
 	ListFavorites(ctx context.Context, userID int64, cursor int64, limit int) ([]FeedVideo, error)
 }
 
-// HotBoard 是热榜的三种产品形态。
-// realtime 是滚动窗口；daily/weekly 是固定自然周期。
+// HotBoard 表示热榜类型，当前只保留按最近 24 小时计算的实时热榜。
 type HotBoard string
 
-const (
-	HotBoardRealtime HotBoard = "realtime"
-	HotBoardDaily    HotBoard = "daily"
-	HotBoardWeekly   HotBoard = "weekly"
-)
+const HotBoardRealtime HotBoard = "realtime"
 
 // HotCandidate 是按时间窗口选出的候选视频及窗口内互动总量。
 type HotCandidate struct {
@@ -100,10 +108,8 @@ type HotItem struct {
 
 // HotFeedRepository 聚合热榜候选查询、排名快照读写和视频回填能力。
 type HotFeedRepository interface {
-	// ListPublishedCandidates 用于滚动热榜：按发布时间筛选候选，同时读取统计窗口内的互动。
+	// ListPublishedCandidates 用于实时热榜：按发布时间筛选候选，同时读取统计窗口内的互动。
 	ListPublishedCandidates(ctx context.Context, publishedSince time.Time, statStartDate, statEndDate string, limit int) ([]HotCandidate, error)
-	// ListEngagedCandidates 用于自然日/自然周榜：候选是周期内产生过互动的 ready 视频。
-	ListEngagedCandidates(ctx context.Context, statStartDate, statEndDate string, limit int) ([]HotCandidate, error)
 	// Rebuild 用本次计算结果替换指定榜单。
 	Rebuild(ctx context.Context, board string, entries []HotRankingEntry) error
 	// Top 读取指定榜单。
@@ -125,11 +131,6 @@ func HotScore(views, likes, favorites, comments int64, publishedAt, now time.Tim
 		ageHours = 0
 	}
 	return HotPoints(views, likes, favorites, comments) / math.Pow(ageHours+2, 1.5)
-}
-
-// HotPeriodScore 用于日榜/周榜：周期本身就是公平窗口，不再叠加年龄衰减。
-func HotPeriodScore(views, likes, favorites, comments int64) float64 {
-	return HotPoints(views, likes, favorites, comments)
 }
 
 // RecommendScore 根据候选作者、互动数据、用户作者兴趣集合和发布时间计算推荐分数。

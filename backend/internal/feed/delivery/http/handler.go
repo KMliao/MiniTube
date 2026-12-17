@@ -53,10 +53,8 @@ func (h *FeedHandler) respondError(c *gin.Context, err error) {
 
 // 路由路径注册
 func RegisterRoutes(rg *gin.RouterGroup, h *FeedHandler, auth, optionalAuth gin.HandlerFunc, ratelimiter *web.RateLimiter) {
-	// 实时/日/周三种热榜都允许匿名访问；可选鉴权只用于提供登录用户状态。
+	// 实时热榜允许匿名访问；可选鉴权只用于提供登录用户状态。
 	rg.GET("/hot", ratelimiter.PublicRead("feed:hot"), optionalAuth, h.Hot)
-	rg.GET("/hot/daily", ratelimiter.PublicRead("feed:hot_daily"), optionalAuth, h.HotDaily)
-	rg.GET("/hot/weekly", ratelimiter.PublicRead("feed:hot_weekly"), optionalAuth, h.HotWeekly)
 	// 关注流需要登录才能看
 	rg.GET("/following", auth, ratelimiter.UserRead("feed:following"), h.Following)
 	// 收藏流是当前用户的私有列表
@@ -106,20 +104,12 @@ func (h *FeedHandler) Following(c *gin.Context) {
 	})
 }
 
-// 2.获取Hot视频
+// 2.获取实时热榜视频
 func (h *FeedHandler) Hot(c *gin.Context) {
 	h.hot(c, domain.HotBoardRealtime)
 }
 
-func (h *FeedHandler) HotDaily(c *gin.Context) {
-	h.hot(c, domain.HotBoardDaily)
-}
-
-func (h *FeedHandler) HotWeekly(c *gin.Context) {
-	h.hot(c, domain.HotBoardWeekly)
-}
-
-// hot 统一处理三种热榜，避免三份重复的响应组装代码。
+// hot 处理热榜查询并组装响应。
 func (h *FeedHandler) hot(c *gin.Context, board domain.HotBoard) {
 	var viewerID *int64
 	if id, ok := web.UserIDFrom(c); ok {

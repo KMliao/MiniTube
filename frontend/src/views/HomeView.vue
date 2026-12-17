@@ -38,13 +38,8 @@ let disposed = false
 
 const needsAuth = computed(() => ui.homeTab !== 'hot')
 const canLoad = computed(() => !needsAuth.value || auth.isAuthenticated())
-const hotBoardLabel = computed(() => {
-  if (ui.hotBoard === 'daily') return '日榜'
-  if (ui.hotBoard === 'weekly') return '周榜'
-  return '实时'
-})
 const tabLabel = computed(() => {
-  if (ui.homeTab === 'hot') return `${hotBoardLabel.value}热榜`
+  if (ui.homeTab === 'hot') return '实时热榜'
   if (ui.homeTab === 'following') return '关注'
   return '推荐'
 })
@@ -81,7 +76,7 @@ async function loadPage(reset: boolean): Promise<void> {
 
   try {
     if (ui.homeTab === 'hot') {
-      const result = await hotFeed(ui.hotBoard, signal)
+      const result = await hotFeed(signal)
       if (current !== requestId || disposed) return
       entries.value = result.feed.map((item, index) => ({
         video: item.video,
@@ -192,13 +187,6 @@ watch(
 )
 
 watch(
-  () => ui.hotBoard,
-  () => {
-    if (ui.homeTab === 'hot') resetAndLoad()
-  },
-)
-
-watch(
   () => auth.token,
   () => {
     if (canLoad.value) resetAndLoad()
@@ -255,7 +243,6 @@ onBeforeUnmount(() => {
             :rank="entry.rank"
             :score="entry.score"
             :reasons="entry.reasons"
-            :board="ui.hotBoard"
           />
 
           <div class="feed-sentinel">

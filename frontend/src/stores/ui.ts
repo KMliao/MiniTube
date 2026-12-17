@@ -1,19 +1,14 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
-import type { HotBoard, VideoLite } from '@/api/types'
+import type { VideoLite } from '@/api/types'
 
 export type HomeTab = 'recommend' | 'hot' | 'following'
 
 const MUTE_KEY = 'minitube.muted.v1'
-const HOT_BOARD_KEY = 'minitube.hot-board.v1'
 
 export const useUiStore = defineStore('ui', () => {
   const muted = ref(localStorage.getItem(MUTE_KEY) !== 'false')
   const homeTab = ref<HomeTab>('hot')
-  const storedHotBoard = localStorage.getItem(HOT_BOARD_KEY)
-  const hotBoard = ref<HotBoard>(
-    storedHotBoard === 'daily' || storedHotBoard === 'weekly' ? storedHotBoard : 'realtime',
-  )
   const commentsTarget = ref<VideoLite | null>(null)
   const loginPrompt = ref<string | null>(null)
 
@@ -28,11 +23,6 @@ export const useUiStore = defineStore('ui', () => {
 
   function setHomeTab(tab: HomeTab): void {
     homeTab.value = tab
-  }
-
-  function setHotBoard(board: HotBoard): void {
-    hotBoard.value = board
-    localStorage.setItem(HOT_BOARD_KEY, board)
   }
 
   function openComments(video: VideoLite): void {
@@ -54,13 +44,11 @@ export const useUiStore = defineStore('ui', () => {
   return {
     muted,
     homeTab,
-    hotBoard,
     commentsTarget,
     loginPrompt,
     setMuted,
     toggleMuted,
     setHomeTab,
-    setHotBoard,
     openComments,
     closeComments,
     requireLogin,

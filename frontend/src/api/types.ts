@@ -64,9 +64,6 @@ export interface FeedVideo extends VideoLite {
   view_count: number
 }
 
-/** 热榜产品类型：实时、自然日、自然周。 */
-export type HotBoard = 'realtime' | 'daily' | 'weekly'
-
 export interface HotItem {
   video: FeedVideo
   score: number
@@ -80,7 +77,7 @@ export interface RecommendItem {
 
 export interface HotFeedResponse {
   feed: HotItem[]
-  board: HotBoard | string
+  board: string
   window_start: string
   window_end: string
 }

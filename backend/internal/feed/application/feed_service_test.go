@@ -80,7 +80,6 @@ func (f *feedTestFavorites) ListFavorites(_ context.Context, _ int64, cursor int
 
 type feedTestHotRepository struct {
 	published []domain.HotCandidate
-	engaged   []domain.HotCandidate
 	videos    []domain.FeedVideo
 	top       map[string][]domain.HotRankingEntry
 	rebuilt   map[string][]domain.HotRankingEntry
@@ -88,10 +87,6 @@ type feedTestHotRepository struct {
 
 func (f *feedTestHotRepository) ListPublishedCandidates(_ context.Context, _ time.Time, _, _ string, _ int) ([]domain.HotCandidate, error) {
 	return append([]domain.HotCandidate(nil), f.published...), nil
-}
-
-func (f *feedTestHotRepository) ListEngagedCandidates(_ context.Context, _, _ string, _ int) ([]domain.HotCandidate, error) {
-	return append([]domain.HotCandidate(nil), f.engaged...), nil
 }
 
 func (f *feedTestHotRepository) VideosByIDs(_ context.Context, videoIDs []int64) ([]domain.FeedVideo, error) {
@@ -216,17 +211,13 @@ func TestFavoritesUsesFavoriteCursor(t *testing.T) {
 	}
 }
 
-func TestRefreshHotWritesRealtimeDailyAndWeeklyBoards(t *testing.T) {
+func TestRefreshHotWritesRealtimeBoardOnly(t *testing.T) {
 	now := time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)
 	publishedAt := now.Add(-4 * time.Hour)
 	hot := &feedTestHotRepository{
 		published: []domain.HotCandidate{{
 			VideoID: 31, PublishedAt: publishedAt,
 			LikeCount: 8, FavoriteCount: 3, CommentCount: 2, ViewCount: 47,
-		}},
-		engaged: []domain.HotCandidate{{
-			VideoID: 32, PublishedAt: now.Add(-30 * time.Hour),
-			LikeCount: 4, FavoriteCount: 1, CommentCount: 6, ViewCount: 90,
 		}},
 	}
 	svc := NewFeedService(nil, nil, hot, nil, nil)
@@ -235,14 +226,11 @@ func TestRefreshHotWritesRealtimeDailyAndWeeklyBoards(t *testing.T) {
 	if err := svc.RefreshHot(context.Background()); err != nil {
 		t.Fatalf("RefreshHot() error = %v", err)
 	}
+	if len(hot.rebuilt) != 1 {
+		t.Fatalf("只应重写实时热榜，实际榜单 = %+v", hot.rebuilt)
+	}
 	if _, ok := hot.rebuilt[string(domain.HotBoardRealtime)]; !ok {
-		t.Fatalf("未写入滚动热榜: %+v", hot.rebuilt)
-	}
-	if _, ok := hot.rebuilt["daily:"+now.Format(chartDateLayout)]; !ok {
-		t.Fatalf("未写入日榜: %+v", hot.rebuilt)
-	}
-	if _, ok := hot.rebuilt["weekly:"+isoWeekKey(startOfWeek(now))]; !ok {
-		t.Fatalf("未写入周榜: %+v", hot.rebuilt)
+		t.Fatalf("未写入实时热榜: %+v", hot.rebuilt)
 	}
 
 	entry := hot.rebuilt[string(domain.HotBoardRealtime)][0]
@@ -252,12 +240,6 @@ func TestRefreshHotWritesRealtimeDailyAndWeeklyBoards(t *testing.T) {
 	wantScore := domain.HotScore(47, 8, 3, 2, publishedAt, now)
 	if entry.Score != wantScore {
 		t.Fatalf("热榜分数 = %v, want %v", entry.Score, wantScore)
-	}
-
-	daily := hot.rebuilt["daily:"+now.Format(chartDateLayout)][0]
-	wantDailyScore := domain.HotPeriodScore(90, 4, 1, 6)
-	if daily.Score != wantDailyScore {
-		t.Fatalf("日榜分数 = %v, want %v", daily.Score, wantDailyScore)
 	}
 }
 

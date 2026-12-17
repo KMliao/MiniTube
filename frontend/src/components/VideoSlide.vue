@@ -2,8 +2,6 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Bookmark,
-  CalendarDays,
-  CalendarRange,
   Check,
   Ellipsis,
   Eye,
@@ -26,7 +24,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useInteractionStore } from '@/stores/interactions'
 import { useUiStore } from '@/stores/ui'
 import { toast } from '@/composables/useToast'
-import type { FeedVideo, HotBoard } from '@/api/types'
+import type { FeedVideo } from '@/api/types'
 
 const props = withDefaults(
   defineProps<{
@@ -36,9 +34,8 @@ const props = withDefaults(
     rank?: number
     score?: number
     reasons?: string[]
-    board?: HotBoard
   }>(),
-  { rank: 0, score: 0, reasons: () => [], board: 'realtime' },
+  { rank: 0, score: 0, reasons: () => [] },
 )
 
 const auth = useAuthStore()
@@ -86,16 +83,6 @@ const viewCount = computed(
 const following = computed(() => interactions.isFollowing(props.video.user_id))
 const followPending = computed(() => interactions.isFollowPending(props.video.user_id))
 const reasons = computed(() => (props.reasons ?? []).slice(0, 3).map(reasonLabel))
-const rankLabel = computed(() => {
-  if (props.board === 'daily') return '日榜'
-  if (props.board === 'weekly') return '周榜'
-  return '实时'
-})
-const rankIcon = computed(() => {
-  if (props.board === 'daily') return CalendarDays
-  if (props.board === 'weekly') return CalendarRange
-  return Flame
-})
 
 const ambientStyle = computed(() => {
   if (!props.near || coverFailed.value || !poster.value) {
@@ -344,14 +331,14 @@ onBeforeUnmount(() => {
 
       <div
         v-if="rank > 0 && rank <= 10"
-        class="rank-badge"
-        :class="[`rank-badge--${board}`, `rank-${Math.min(rank, 4)}`]"
+        class="rank-badge rank-badge--realtime"
+        :class="`rank-${Math.min(rank, 4)}`"
       >
         <span class="rank-badge__icon">
-          <component :is="rankIcon" :size="14" :stroke-width="2.2" />
+          <Flame :size="14" :stroke-width="2.2" />
         </span>
         <span class="rank-badge__no">{{ String(rank).padStart(2, '0') }}</span>
-        <span class="rank-badge__label">{{ rankLabel }}</span>
+        <span class="rank-badge__label">实时</span>
       </div>
 
       <div class="slide-meta">
@@ -691,41 +678,7 @@ onBeforeUnmount(() => {
   background: rgba(255, 154, 61, 0.2);
 }
 
-/* 日榜：青蓝日历 */
-.rank-badge--daily {
-  border-color: rgba(37, 244, 238, 0.4);
-}
-.rank-badge--daily::before {
-  background: linear-gradient(135deg, rgba(37, 244, 238, 0.22), rgba(69, 125, 255, 0.12));
-}
-.rank-badge--daily .rank-badge__icon {
-  color: #8ffffb;
-  background: rgba(37, 244, 238, 0.18);
-}
-.rank-badge--daily .rank-badge__no {
-  background: linear-gradient(135deg, #d7ffff, #25f4ee);
-  -webkit-background-clip: text;
-  background-clip: text;
-}
-
-/* 周榜：紫粉日历范围 */
-.rank-badge--weekly {
-  border-color: rgba(196, 167, 255, 0.42);
-}
-.rank-badge--weekly::before {
-  background: linear-gradient(135deg, rgba(196, 167, 255, 0.24), rgba(254, 44, 85, 0.1));
-}
-.rank-badge--weekly .rank-badge__icon {
-  color: #d3bdff;
-  background: rgba(196, 167, 255, 0.2);
-}
-.rank-badge--weekly .rank-badge__no {
-  background: linear-gradient(135deg, #f0e7ff, #b391ff);
-  -webkit-background-clip: text;
-  background-clip: text;
-}
-
-/* 前三名的数字保留金属质感，但每个榜单有自己的色系。 */
+/* 前三名保留金属质感。 */
 .rank-badge--realtime.rank-1 .rank-badge__no {
   background: linear-gradient(135deg, #fff2a8, #ffb21f);
   -webkit-background-clip: text;
@@ -738,38 +691,6 @@ onBeforeUnmount(() => {
 }
 .rank-badge--realtime.rank-3 .rank-badge__no {
   background: linear-gradient(135deg, #ffd0ad, #ff875c);
-  -webkit-background-clip: text;
-  background-clip: text;
-}
-
-.rank-badge--daily.rank-1 .rank-badge__no {
-  background: linear-gradient(135deg, #ffffff, #25f4ee);
-  -webkit-background-clip: text;
-  background-clip: text;
-}
-.rank-badge--daily.rank-2 .rank-badge__no {
-  background: linear-gradient(135deg, #dffeff, #6b9cff);
-  -webkit-background-clip: text;
-  background-clip: text;
-}
-.rank-badge--daily.rank-3 .rank-badge__no {
-  background: linear-gradient(135deg, #bfe9ff, #408cff);
-  -webkit-background-clip: text;
-  background-clip: text;
-}
-
-.rank-badge--weekly.rank-1 .rank-badge__no {
-  background: linear-gradient(135deg, #fff0ff, #b391ff);
-  -webkit-background-clip: text;
-  background-clip: text;
-}
-.rank-badge--weekly.rank-2 .rank-badge__no {
-  background: linear-gradient(135deg, #f3e9ff, #d27dff);
-  -webkit-background-clip: text;
-  background-clip: text;
-}
-.rank-badge--weekly.rank-3 .rank-badge__no {
-  background: linear-gradient(135deg, #ffd9f1, #a86eff);
   -webkit-background-clip: text;
   background-clip: text;
 }

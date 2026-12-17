@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -262,51 +261,17 @@ func (s *FeedService) Hot(ctx context.Context, board domain.HotBoard, viewerID *
 	return &HotPage{Board: board, WindowStart: windowStart, WindowEnd: windowEnd, Items: items}, nil
 }
 
-// hotBoardWindow 返回榜单 key 和展示窗口。
-// 日榜/周榜使用固定自然周期；滚动热榜使用最近 N 天。
+// hotBoardWindow 返回实时热榜的 Redis key 和最近 24 小时展示窗口。
 func hotBoardWindow(board domain.HotBoard, now time.Time) (string, time.Time, time.Time, error) {
-	switch board {
-	case domain.HotBoardRealtime:
-		return string(domain.HotBoardRealtime), now.Add(-realtimeHotWindow), now, nil
-	case domain.HotBoardDaily:
-		day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-		return "daily:" + day.Format(chartDateLayout), day, day.AddDate(0, 0, 1), nil
-	case domain.HotBoardWeekly:
-		weekStart := startOfWeek(now)
-		return "weekly:" + isoWeekKey(weekStart), weekStart, weekStart.AddDate(0, 0, 7), nil
-	default:
+	if board != domain.HotBoardRealtime {
 		return "", time.Time{}, time.Time{}, fmt.Errorf("未知热榜类型: %s", board)
 	}
+	return string(domain.HotBoardRealtime), now.Add(-realtimeHotWindow), now, nil
 }
 
-func startOfWeek(t time.Time) time.Time {
-	weekday := int(t.Weekday())
-	if weekday == 0 {
-		weekday = 7
-	}
-	day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
-	return day.AddDate(0, 0, -(weekday - 1))
-}
-
-func isoWeekKey(t time.Time) string {
-	year, week := t.ISOWeek()
-	return fmt.Sprintf("%d-W%02d", year, week)
-}
-
-// RefreshHot 同时刷新滚动热榜、今日日榜和本周周榜。
+// RefreshHot 只刷新最近 24 小时的实时热榜。
 func (s *FeedService) RefreshHot(ctx context.Context) error {
-	now := s.now()
-	var errs []error
-	if err := s.refreshRealtimeHot(ctx, now); err != nil {
-		errs = append(errs, err)
-	}
-	if err := s.refreshDailyHot(ctx, now); err != nil {
-		errs = append(errs, err)
-	}
-	if err := s.refreshWeeklyHot(ctx, now); err != nil {
-		errs = append(errs, err)
-	}
-	return errors.Join(errs...)
+	return s.refreshRealtimeHot(ctx, s.now())
 }
 
 // refreshRealtimeHot 用最近 24 小时发布且 ready 的视频计算滚动热榜。
@@ -324,64 +289,22 @@ func (s *FeedService) refreshRealtimeHot(ctx context.Context, now time.Time) err
 	if err != nil {
 		return fmt.Errorf("获取滚动热榜候选: %w", err)
 	}
-	entries := s.buildHotEntries(candidates, now, true)
+	entries := s.buildHotEntries(candidates, now)
 	if err := s.hot.Rebuild(ctx, string(domain.HotBoardRealtime), entries); err != nil {
-		return fmt.Errorf("更新滚动热榜: %w", err)
+		return fmt.Errorf("更新实时热榜: %w", err)
 	}
 	return nil
 }
 
-// refreshDailyHot 用自然日内的互动增量计算日榜。
-func (s *FeedService) refreshDailyHot(ctx context.Context, now time.Time) error {
-	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	candidates, err := s.hot.ListEngagedCandidates(
-		ctx,
-		day.Format(chartDateLayout),
-		day.Format(chartDateLayout),
-		hotCandidateLimit,
-	)
-	if err != nil {
-		return fmt.Errorf("获取日榜候选: %w", err)
-	}
-	entries := s.buildHotEntries(candidates, now, false)
-	if err := s.hot.Rebuild(ctx, "daily:"+day.Format(chartDateLayout), entries); err != nil {
-		return fmt.Errorf("更新日榜: %w", err)
-	}
-	return nil
-}
-
-// refreshWeeklyHot 用周一到周日内的互动增量计算周榜。
-func (s *FeedService) refreshWeeklyHot(ctx context.Context, now time.Time) error {
-	weekStart := startOfWeek(now)
-	weekEnd := weekStart.AddDate(0, 0, 6)
-	candidates, err := s.hot.ListEngagedCandidates(
-		ctx,
-		weekStart.Format(chartDateLayout),
-		weekEnd.Format(chartDateLayout),
-		hotCandidateLimit,
-	)
-	if err != nil {
-		return fmt.Errorf("获取周榜候选: %w", err)
-	}
-	entries := s.buildHotEntries(candidates, now, false)
-	if err := s.hot.Rebuild(ctx, "weekly:"+isoWeekKey(weekStart), entries); err != nil {
-		return fmt.Errorf("更新周榜: %w", err)
-	}
-	return nil
-}
-
-// buildHotEntries 将候选转成带统计快照的排名项。
-func (s *FeedService) buildHotEntries(candidates []domain.HotCandidate, now time.Time, realtime bool) []domain.HotRankingEntry {
+// buildHotEntries 将候选转成带统计快照的实时热榜排名项。
+func (s *FeedService) buildHotEntries(candidates []domain.HotCandidate, now time.Time) []domain.HotRankingEntry {
 	entries := make([]domain.HotRankingEntry, 0, len(candidates))
 	for _, candidate := range candidates {
 		views := nonNegative(candidate.ViewCount)
 		likes := nonNegative(candidate.LikeCount)
 		favorites := nonNegative(candidate.FavoriteCount)
 		comments := nonNegative(candidate.CommentCount)
-		score := domain.HotPeriodScore(views, likes, favorites, comments)
-		if realtime {
-			score = domain.HotScore(views, likes, favorites, comments, candidate.PublishedAt, now)
-		}
+		score := domain.HotScore(views, likes, favorites, comments, candidate.PublishedAt, now)
 		entries = append(entries, domain.HotRankingEntry{
 			VideoID:       candidate.VideoID,
 			Score:         score,

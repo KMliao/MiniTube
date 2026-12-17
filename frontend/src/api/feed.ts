@@ -1,22 +1,12 @@
 import { api } from '@/api/client'
 import type {
   FollowingFeedResponse,
-  HotBoard,
   HotFeedResponse,
   RecommendFeedResponse,
 } from '@/api/types'
 
-const hotPaths: Record<HotBoard, string> = {
-  realtime: '/feed/hot',
-  daily: '/feed/hot/daily',
-  weekly: '/feed/hot/weekly',
-}
-
-export function hotFeed(
-  board: HotBoard = 'realtime',
-  signal?: AbortSignal,
-): Promise<HotFeedResponse> {
-  return api<HotFeedResponse>(hotPaths[board], { signal })
+export function hotFeed(signal?: AbortSignal): Promise<HotFeedResponse> {
+  return api<HotFeedResponse>('/feed/hot', { signal })
 }
 
 export function followingFeed(
