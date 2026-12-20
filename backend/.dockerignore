@@ -12,3 +12,6 @@ configs/config.yaml
 *.test
 *.out
 *.log
+
+deploy/.env.*
+deploy/demo.env
