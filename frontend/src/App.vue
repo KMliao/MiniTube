@@ -19,6 +19,7 @@ const plain = computed(() => route.meta.plain === true)
 
 function onAuthExpired(): void {
   if (!auth.token) return
+  if (!auth.bootstrapped && import.meta.env.VITE_DEMO_AUTO_LOGIN === 'true') return
   auth.logout()
   toast('登录状态已失效，请重新登录', 'error')
   ui.requireLogin('登录状态已失效，请重新登录')

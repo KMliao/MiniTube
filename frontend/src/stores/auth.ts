@@ -1,3 +1,4 @@
+import { ApiError } from '@/api/client'
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { register as apiRegister, login as apiLogin, getMe } from '@/api/auth'
@@ -51,7 +52,12 @@ export const useAuthStore = defineStore('auth', () => {
       const me = await getMe()
       user.value = me
       writeAuth({ token: token.value, user: me })
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        token.value = ''
+        user.value = null
+        clearAuth()
+      }
       // 401 会由全局事件处理；网络错误时保留本地 token，避免误登出。
     } finally {
       bootstrapped.value = true
@@ -68,7 +74,8 @@ export const useAuthStore = defineStore('auth', () => {
       try {
         if (token.value) {
           await fetchMe()
-        } else if (!autoLoginSuppressed.value && import.meta.env.VITE_DEMO_AUTO_LOGIN === 'true') {
+        }
+        if (!token.value && !autoLoginSuppressed.value && import.meta.env.VITE_DEMO_AUTO_LOGIN === 'true') {
           try {
             await login(
               import.meta.env.VITE_DEMO_USERNAME || 'demo',

@@ -1124,7 +1124,7 @@ onBeforeUnmount(() => {
             </div>
 
             <div v-if="phase === 'processing' && finalVideo" class="processing-card">
-              <img v-if="finalVideo.status !== 'ready'" :src="coverUrl(finalVideo.id)" alt="" />
+              <img v-if="finalVideo.status === 'ready'" :src="coverUrl(finalVideo.id)" alt="" />
               <div>
                 <strong>{{ statusLabel(finalVideo.status) }}</strong>
                 <span>处理完成后即可观看视频。</span>

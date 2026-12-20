@@ -1,0 +1,70 @@
+services:
+  storage:
+    ports: !reset []
+  api:
+    image: minitube-demo-api:local
+  scheduler:
+    image: minitube-demo-scheduler:local
+    environment:
+      FEED_REFRESH_INTERVAL: 10s
+  worker:
+    image: minitube-demo-worker:local
+  nginx:
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    image: minitube-demo-web:local
+    build: ../../frontend
+    ports: !override
+      - "127.0.0.1:8188:80"
+    volumes: !override
+      - ./nginx/demo.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      minitube:
+        ipv4_address: 172.29.73.254
+  clips:
+    image: minitube-demo-worker:local
+    user: "0:0"
+    pull_policy: never
+    depends_on: [worker]
+    entrypoint: ["/bin/sh", "/make.sh"]
+    volumes:
+      - ./demo/clips.sh:/make.sh:ro
+      - clips:/tmp
+    networks: [minitube]
+  refresh:
+    image: mysql:8.4
+    environment:
+      MYSQL_PWD: ${MYSQL_PASSWORD}
+      DEMO_DB: ${MYSQL_DATABASE}
+      DEMO_USER: ${MYSQL_USER}
+    entrypoint: ["/bin/sh", "/refresh.sh"]
+    volumes:
+      - ./demo/refresh.sh:/refresh.sh:ro
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks: [minitube]
+  seed:
+    image: node:22-alpine
+    depends_on:
+      refresh:
+        condition: service_completed_successfully
+      clips:
+        condition: service_completed_successfully
+      api:
+        condition: service_healthy
+      scheduler:
+        condition: service_started
+    volumes:
+      - clips:/media:ro
+      - ./demo/seed.mjs:/seed.mjs:ro
+    command: ["node", "/seed.mjs"]
+    networks: [minitube]
+volumes:
+  clips:
+networks:
+  minitube:
+    ipam:
+      config: !override
+        - subnet: 172.29.73.0/24

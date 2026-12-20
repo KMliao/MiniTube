@@ -1,0 +1,6 @@
+name: minitube-studio
+include:
+  - path:
+      - backend/deploy/compose.yaml
+      - backend/deploy/demo.yaml
+    env_file: backend/deploy/.env.demo
